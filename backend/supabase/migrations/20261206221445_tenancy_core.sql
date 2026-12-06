@@ -1,0 +1,213 @@
+-- Kharis Care migration 1: tenancy core.
+-- Tables: country_settings, agencies, agency_settings, role_surface_settings,
+-- memberships, private.platform_staff. RLS on, explicit grants only.
+
+-- 0. Nothing is exposed by default.
+alter default privileges in schema public revoke all on tables from anon, authenticated;
+alter default privileges in schema public revoke all on sequences from anon, authenticated;
+
+create schema if not exists private;      -- helpers and secrets, never exposed
+grant usage on schema private to authenticated;
+
+create type public.app_role as enum
+  ('carer', 'coordinator', 'registered_manager', 'admin');
+
+-- 1. Countries (data, not code). Only the UK is switched on.
+create table public.country_settings (
+  country_code      text primary key check (country_code ~ '^[A-Z]{2}$'),
+  name              text not null,
+  default_time_zone text not null,
+  currency          text not null check (currency ~ '^[A-Z]{3}$'),
+  data_region       text not null,
+  regulator_name    text,
+  enabled           boolean not null default false,
+  created_at        timestamptz not null default now()
+);
+insert into public.country_settings
+  (country_code, name, default_time_zone, currency, data_region, regulator_name, enabled)
+values ('GB', 'United Kingdom', 'Europe/London', 'GBP', 'eu-west-2',
+        'Care Quality Commission (England)', true);
+
+-- 2. Agencies (the tenants).
+create table public.agencies (
+  id           uuid primary key default gen_random_uuid(),
+  name         text not null check (length(trim(name)) > 0),
+  country_code text not null references public.country_settings (country_code),
+  time_zone    text not null,
+  status       text not null default 'active'
+               check (status in ('active', 'suspended', 'closed')),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now()
+);
+
+create table public.agency_settings (
+  agency_id                      uuid primary key
+                                 references public.agencies (id) on delete cascade,
+  geo_radius_m                   integer not null default 150 check (geo_radius_m > 0),
+  unrecorded_dose_alert_minutes  integer not null default 60
+                                 check (unrecorded_dose_alert_minutes > 0),
+  photos_enabled                 boolean not null default false,
+  updated_at                     timestamptz not null default now()
+);
+
+create table public.role_surface_settings (
+  agency_id       uuid not null references public.agencies (id) on delete cascade,
+  role            public.app_role not null,
+  allow_app       boolean not null default true,
+  allow_dashboard boolean not null default true,
+  primary key (agency_id, role),
+  check (allow_app or allow_dashboard)
+);
+
+-- 3. Memberships: one login belongs to one agency with one role.
+create table public.memberships (
+  id             uuid primary key default gen_random_uuid(),
+  user_id        uuid not null unique references auth.users (id) on delete restrict,
+  agency_id      uuid not null references public.agencies (id) on delete restrict,
+  role           public.app_role not null,
+  status         text not null default 'active'
+                 check (status in ('invited', 'active', 'deactivated')),
+  full_name      text,
+  created_at     timestamptz not null default now(),
+  deactivated_at timestamptz,
+  unique (agency_id, id)
+);
+create index memberships_agency_id_idx on public.memberships (agency_id);
+
+-- 4. Platform operator (support staff). Not reachable through the API.
+create table private.platform_staff (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+-- 5. Helpers. security definer so they read memberships without recursion.
+create function private.current_agency_id()
+returns uuid language sql stable security definer set search_path = ''
+as $$
+  select m.agency_id from public.memberships m
+  where m.user_id = (select auth.uid()) and m.status = 'active'
+$$;
+
+create function private.current_app_role()
+returns public.app_role language sql stable security definer set search_path = ''
+as $$
+  select m.role from public.memberships m
+  where m.user_id = (select auth.uid()) and m.status = 'active'
+$$;
+
+create function private.is_platform_staff()
+returns boolean language sql stable security definer set search_path = ''
+as $$
+  select exists (select 1 from private.platform_staff ps
+                 where ps.user_id = (select auth.uid()))
+$$;
+
+revoke all on function private.current_agency_id() from public;
+revoke all on function private.current_app_role() from public;
+revoke all on function private.is_platform_staff() from public;
+grant execute on function private.current_agency_id() to authenticated;
+grant execute on function private.current_app_role() to authenticated;
+grant execute on function private.is_platform_staff() to authenticated;
+
+-- 6. Triggers: updated_at, time zone check, default rows for a new agency.
+create function private.set_updated_at()
+returns trigger language plpgsql set search_path = ''
+as $$ begin new.updated_at = now(); return new; end $$;
+
+create function private.validate_time_zone()
+returns trigger language plpgsql set search_path = ''
+as $$
+begin
+  if not exists (select 1 from pg_catalog.pg_timezone_names where name = new.time_zone) then
+    raise exception 'Unknown time zone: %', new.time_zone;
+  end if;
+  return new;
+end $$;
+
+create function private.agencies_after_insert()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  insert into public.agency_settings (agency_id) values (new.id);
+  insert into public.role_surface_settings (agency_id, role, allow_app, allow_dashboard)
+  values (new.id, 'carer', true, false),
+         (new.id, 'coordinator', true, true),
+         (new.id, 'registered_manager', true, true),
+         (new.id, 'admin', true, true);
+  return new;
+end $$;
+
+create trigger agencies_set_updated_at before update on public.agencies
+  for each row execute function private.set_updated_at();
+create trigger agency_settings_set_updated_at before update on public.agency_settings
+  for each row execute function private.set_updated_at();
+create trigger agencies_validate_time_zone before insert or update of time_zone
+  on public.agencies for each row execute function private.validate_time_zone();
+create trigger agencies_after_insert after insert on public.agencies
+  for each row execute function private.agencies_after_insert();
+
+-- 7. Row-level security on every table, then explicit grants.
+alter table public.country_settings      enable row level security;
+alter table public.agencies              enable row level security;
+alter table public.agency_settings       enable row level security;
+alter table public.role_surface_settings enable row level security;
+alter table public.memberships           enable row level security;
+alter table private.platform_staff       enable row level security;
+
+grant select on public.country_settings to authenticated;
+grant select on public.agencies to authenticated;
+grant update (name, time_zone) on public.agencies to authenticated;
+grant select on public.agency_settings to authenticated;
+grant update (geo_radius_m, unrecorded_dose_alert_minutes, photos_enabled)
+  on public.agency_settings to authenticated;
+grant select on public.role_surface_settings to authenticated;
+grant update (allow_app, allow_dashboard) on public.role_surface_settings to authenticated;
+grant select on public.memberships to authenticated;
+grant update (role, status, full_name) on public.memberships to authenticated;
+
+create policy country_settings_read on public.country_settings
+  for select to authenticated using (true);
+
+-- agencies
+create policy agencies_read on public.agencies for select to authenticated
+  using (id = (select private.current_agency_id())
+         or (select private.is_platform_staff()));
+create policy agencies_admin_update on public.agencies for update to authenticated
+  using (id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin')
+  with check (id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin');
+
+-- agency_settings
+create policy agency_settings_read on public.agency_settings for select to authenticated
+  using (agency_id = (select private.current_agency_id())
+         or (select private.is_platform_staff()));
+create policy agency_settings_admin_update on public.agency_settings
+  for update to authenticated
+  using (agency_id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin')
+  with check (agency_id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin');
+
+-- role_surface_settings
+create policy surface_read on public.role_surface_settings for select to authenticated
+  using (agency_id = (select private.current_agency_id())
+         or (select private.is_platform_staff()));
+create policy surface_admin_update on public.role_surface_settings
+  for update to authenticated
+  using (agency_id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin')
+  with check (agency_id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin');
+
+-- memberships: carers see only their own row; coordinators and above see the agency.
+create policy memberships_read on public.memberships for select to authenticated
+  using (agency_id = (select private.current_agency_id())
+         and (user_id = (select auth.uid())
+              or (select private.current_app_role())
+                 in ('coordinator', 'registered_manager', 'admin')));
+create policy memberships_admin_update on public.memberships for update to authenticated
+  using (agency_id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin')
+  with check (agency_id = (select private.current_agency_id())
+         and (select private.current_app_role()) = 'admin');

@@ -1,0 +1,1 @@
+select role, allow_app, allow_dashboard from public.role_surface_settings order by role;
