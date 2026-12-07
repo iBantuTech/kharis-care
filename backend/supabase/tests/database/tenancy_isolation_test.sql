@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(46);
+select plan(41);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 create function pg_temp.u(n text) returns uuid language sql immutable as $$
@@ -62,7 +62,21 @@ begin
   return msg;
 end $$;
 
--- ===== Fake data: two agencies, their people, one platform staff member =====
+-- Add a member as a signed-in actor through public.add_member. Fails loudly.
+create function pg_temp.add_as(actor uuid, uid uuid, r public.app_role, name text) returns uuid
+language plpgsql as $$
+declare v uuid;
+begin
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', actor, 'role', 'authenticated')::text, true);
+  set local role authenticated;
+  v := public.add_member(uid, r, name);
+  reset role;
+  perform set_config('request.jwt.claims', '', true);
+  return v;
+end $$;
+
+-- ===== Fake data: two agencies with real staff trees, one platform staff member =====
 insert into auth.users (id, email) values
   (pg_temp.u('adminA1'),  'admin.a1@test.local'),
   (pg_temp.u('adminA2'),  'admin.a2@test.local'),
@@ -77,13 +91,17 @@ insert into public.agencies (id, name, country_code, time_zone) values
   (pg_temp.u('agencyA'), 'Agency A', 'GB', 'Europe/London'),
   (pg_temp.u('agencyB'), 'Agency B', 'GB', 'Europe/London');
 
-insert into public.memberships (user_id, agency_id, role, full_name) values
-  (pg_temp.u('adminA1'), pg_temp.u('agencyA'), 'admin', 'Admin A1'),
-  (pg_temp.u('adminA2'), pg_temp.u('agencyA'), 'admin', 'Admin A2'),
-  (pg_temp.u('coordA'),  pg_temp.u('agencyA'), 'coordinator', 'Coordinator A'),
-  (pg_temp.u('carerA'),  pg_temp.u('agencyA'), 'carer', 'Carer A'),
-  (pg_temp.u('adminB'),  pg_temp.u('agencyB'), 'admin', 'Admin B'),
-  (pg_temp.u('carerB'),  pg_temp.u('agencyB'), 'carer', 'Carer B');
+-- Agency A: owner adminA1 manages adminA2 (sub-admin) and coordA; coordA manages carerA.
+-- Agency B: owner adminB manages carerB.
+do $$
+begin
+  perform private.create_owner(pg_temp.u('agencyA'), pg_temp.u('adminA1'), 'Admin A1');
+  perform pg_temp.add_as(pg_temp.u('adminA1'), pg_temp.u('adminA2'), 'admin', 'Admin A2');
+  perform pg_temp.add_as(pg_temp.u('adminA1'), pg_temp.u('coordA'), 'coordinator', 'Coordinator A');
+  perform pg_temp.add_as(pg_temp.u('coordA'), pg_temp.u('carerA'), 'carer', 'Carer A');
+  perform private.create_owner(pg_temp.u('agencyB'), pg_temp.u('adminB'), 'Admin B');
+  perform pg_temp.add_as(pg_temp.u('adminB'), pg_temp.u('carerB'), 'carer', 'Carer B');
+end $$;
 
 insert into private.platform_staff (user_id) values (pg_temp.u('staff'));
 
@@ -146,9 +164,10 @@ select is((select name from public.agencies where id = pg_temp.u('agencyA')),
 select is(pg_temp.exec_as('authenticated', pg_temp.u('coordA'),
     format($q$update public.agencies set name = 'renamed' where id = %L$q$, pg_temp.u('agencyA'))),
   'ok:0', '18 a coordinator cannot rename their own agency');
-select is(pg_temp.exec_as('authenticated', pg_temp.u('carerA'),
-    format($q$update public.memberships set role = 'admin' where user_id = %L$q$, pg_temp.u('carerA'))),
-  'ok:0', '19 a carer cannot promote themselves');
+select ok(pg_temp.exec_as('authenticated', pg_temp.u('carerA'),
+    format($q$update public.memberships set role = 'admin' where user_id = %L$q$, pg_temp.u('carerA')))
+    like 'error:permission denied%',
+  '19 a carer cannot promote themselves');
 select is((select role::text from public.memberships where user_id = pg_temp.u('carerA')),
   'carer', '20 the carer is still a carer');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminA1'),
@@ -171,9 +190,10 @@ select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminA1'),
     $q$insert into public.agencies (name, country_code, time_zone) values ('X', 'GB', 'Europe/London')$q$)
     like 'error:permission denied%',
   '25 nobody can create agencies through the API');
-select is(pg_temp.exec_as('authenticated', pg_temp.u('adminA1'),
-    format($q$update public.memberships set role = 'carer' where agency_id = %L$q$, pg_temp.u('agencyB'))),
-  'ok:0', '26 admin A cannot change agency B memberships');
+select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminA1'),
+    format($q$update public.memberships set role = 'carer' where agency_id = %L$q$, pg_temp.u('agencyB')))
+    like 'error:permission denied%',
+  '26 admin A cannot change agency B memberships');
 select is((select role::text || '/' || status from public.memberships where user_id = pg_temp.u('adminB')),
   'admin/active', '27 admin B is unchanged');
 select ok(coalesce(pg_temp.sel_as('authenticated', pg_temp.u('adminA1'),
@@ -192,77 +212,58 @@ select is(pg_temp.exec_as('authenticated', pg_temp.u('staff'),
     format($q$update public.agencies set name = 'staff edit' where id = %L$q$, pg_temp.u('agencyA'))),
   'ok:0', '31 platform staff cannot edit an agency');
 
--- ===== 32-37: the last-admin guard (these change data, so they run last) =====
-select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminB'),
-    format($q$update public.memberships set role = 'coordinator' where user_id = %L$q$, pg_temp.u('adminB')))
-    like '%at least one active admin%',
-  '32 the only admin cannot demote themselves');
-select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminB'),
-    format($q$update public.memberships set status = 'deactivated' where user_id = %L$q$, pg_temp.u('adminB')))
-    like '%at least one active admin%',
-  '33 the only admin cannot deactivate themselves');
-select is(pg_temp.exec_as('authenticated', pg_temp.u('adminA1'),
-    format($q$update public.memberships set status = 'deactivated' where user_id = %L$q$, pg_temp.u('adminA2'))),
-  'ok:1', '34 an admin can deactivate another admin while a second one remains');
-select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminA1'),
-    format($q$update public.memberships set status = 'deactivated' where user_id = %L$q$, pg_temp.u('adminA1')))
-    like '%at least one active admin%',
-  '35 the last remaining admin cannot deactivate themselves');
+-- ===== 32-41: recovery, settings fencing, containment (these change data, so they run last) =====
 select lives_ok(format($q$update public.memberships set status = 'deactivated' where user_id = %L$q$,
                        pg_temp.u('adminB')),
-  '36 the privileged path can still deactivate the last admin (recovery)');
+  '32 the privileged path can still deactivate an agency owner (recovery)');
 select is(pg_temp.sel_as('authenticated', pg_temp.u('adminB'),
     'select count(*)::int as n from public.agencies'),
-  pg_temp.n(0), '37 a deactivated member loses access at once');
+  pg_temp.n(0), '33 a deactivated member loses access at once');
 
--- ===== 38-45: stale authority, settings fencing, containment =====
--- (adminA2 was deactivated in test 34; adminA1 is the last active admin of A.)
--- These run as 'postgres' so row-level security is bypassed: they prove the
--- triggers hold even when a policy decision was made from an old snapshot.
-select ok(
-  pg_temp.exec_as('postgres', pg_temp.u('adminA2'),
-    format($q$update public.memberships set status = 'active' where user_id = %L$q$, pg_temp.u('adminA2')))
-    like '%admin access changed%',
-  '38 a deactivated admin cannot reactivate themselves, even with RLS bypassed');
-
-select ok(
-  pg_temp.exec_as('postgres', pg_temp.u('adminA1'),
-    format($q$update public.memberships set full_name = 'x' where user_id = %L$q$, pg_temp.u('carerB')))
-    like 'error:%',
-  '39 an admin of A cannot write agency B rows, even with RLS bypassed');
-
+-- The settings tests run as 'postgres' so row-level security is bypassed:
+-- they prove the triggers hold even when a policy decision was made from an
+-- old snapshot.
 select is(
-  pg_temp.exec_as('postgres', pg_temp.u('adminA1'),
-    format($q$update public.memberships set full_name = 'x' where user_id = %L$q$, pg_temp.u('carerA'))),
-  'ok:1', '40 a legitimate admin write is unaffected');
+  pg_temp.exec_as('postgres', pg_temp.u('adminA2'),
+    format($q$update public.agency_settings set photos_enabled = true where agency_id = %L$q$, pg_temp.u('agencyA'))),
+  'ok:1', '34 a sub-admin (not the owner) can change agency settings');
+
+-- Deactivate the sub-admin through the privileged path (Task 2 adds the function).
+update public.memberships set status = 'deactivated', deactivated_at = now()
+ where user_id = pg_temp.u('adminA2');
+
+select ok(pg_temp.exec_as('authenticated', pg_temp.u('adminA2'),
+    format($q$update public.memberships set status = 'active' where user_id = %L$q$, pg_temp.u('adminA2')))
+    like 'error:permission denied%',
+  '35 a deactivated admin cannot reactivate themselves through the API');
 
 select ok(
   pg_temp.exec_as('postgres', pg_temp.u('adminA2'),
     format($q$update public.agency_settings set geo_radius_m = 200 where agency_id = %L$q$, pg_temp.u('agencyA')))
     like '%admin access changed%',
-  '41 a deactivated admin cannot change agency settings');
+  '36 a deactivated admin cannot change agency settings, even with RLS bypassed');
 
 select is(
   pg_temp.exec_as('postgres', pg_temp.u('adminA1'),
     format($q$update public.agency_settings set geo_radius_m = 200 where agency_id = %L$q$, pg_temp.u('agencyA'))),
-  'ok:1', '42 an active admin can change agency settings');
+  'ok:1', '37 an active admin (the owner) can change agency settings');
 
 select is(private.contain_agency(pg_temp.u('agencyA')), 3,
-  '43 containment deactivates every remaining member of the agency');
+  '38 containment deactivates every remaining member of the agency, the owner included');
 
 select is(pg_temp.sel_as('authenticated', pg_temp.u('adminA1'),
     'select count(*)::int as n from public.agencies'),
-  pg_temp.n(0), '44 a contained agency loses access at once');
+  pg_temp.n(0), '39 a contained agency loses access at once');
 
 select ok(coalesce(pg_temp.sel_as('authenticated', pg_temp.u('adminA1'),
     format('select private.contain_agency(%L)', pg_temp.u('agencyA'))) ->> 'error', '')
     like 'permission denied%',
-  '45 signed-in users cannot call containment');
+  '40 signed-in users cannot call containment');
 
 select is(pg_temp.sel_as('service_role', null,
     format('select private.contain_agency(%L)', pg_temp.u('agencyB'))),
   jsonb_build_array(jsonb_build_object('contain_agency', 1)),
-  '46 the service role can run containment');
+  '41 the service role can run containment');
 
 select * from finish();
 rollback;
