@@ -1,0 +1,59 @@
+# Staff hierarchy: who can manage whom
+
+Status: decided by the user and the planner on 2026-12-07. This is the source of truth. Do not change a rule here without the user's agreement.
+
+## Why
+
+Every agency has a chain of authority. Whoever adds a person becomes that person's manager. A person can only manage people below them in their own chain. Because authority only ever points one way, two admins can never edit each other at the same time, and every staff action has a clear owner.
+
+## Vocabulary
+
+- Roles, highest to lowest: `admin` > `registered_manager` > `coordinator` > `carer`. (The people say "manager" for `registered_manager`.)
+- Tree: every membership has `managed_by` (its parent membership). The owner is the root.
+- Owner: the one admin per agency with `managed_by` null and `priority` 1.
+- Priority: an integer, SYSTEM-MAINTAINED, never typed in by a user. It equals the depth in the tree: owner 1, owner's direct reports 2, and so on. Carers have priority NULL. A lower number is a higher rank. Compare priorities only through one helper that treats NULL as the lowest rank (2147483647), never with a raw `<` on a nullable column.
+- Ancestor: anyone above you in your own chain, at any depth, counting through deactivated people.
+- Active staff: an active membership whose role is not `carer`.
+
+## Structure rules (data integrity; always enforced, including on the privileged path)
+
+S1. `managed_by` points to a membership in the SAME agency (composite foreign key on `(agency_id, managed_by)`).
+S2. Exactly one root per agency: `managed_by` is null if and only if the member is the owner (role `admin`, priority 1). One owner per agency (unique partial index).
+S3. Every non-owner has a manager. The manager is never a carer.
+S4. The manager must outrank the member: the manager's role is strictly higher than the member's role, OR both are `admin` (an admin may manage an admin below them).
+S5. Priority: carers NULL; everyone else `manager.priority + 1`.
+S6. No cycles. S4 and S5 together make cycles impossible because priority strictly increases going down. Prove it with a test.
+S7. A rule that must hold across rows (S3 to S5) is enforced with a DEFERRABLE `INITIALLY DEFERRED` constraint trigger, so a later task can rewrite a whole subtree in one transaction.
+
+## Who can ADD a member (through `public.add_member`, never by a direct insert)
+
+| Actor role         | May add                                                           |
+| ------------------ | ----------------------------------------------------------------- |
+| carer              | nobody                                                            |
+| coordinator        | carer                                                             |
+| registered_manager | coordinator, carer                                                |
+| admin              | admin (always below them), registered_manager, coordinator, carer |
+
+The new member is managed by the actor, gets priority actor + 1 (NULL for a carer), and starts `active`. Nobody can add their own role or a higher one, except an admin adding an admin below them.
+
+## Who can CHANGE a member (Task 2, listed here so the design is whole)
+
+- Only an ancestor can change a member. Never the member themselves. Nobody can change the owner.
+- A role change is allowed only if the new role is one the actor may add (table above) and the actor outranks the member's current role.
+- Promotion or demotion re-attaches people so S3 to S5 keep holding: a promoted member whose current manager no longer outranks them moves to the actor; the reports of a demoted member who no longer outrank them move up to the demoted member's manager.
+- Deactivating a member moves ALL their reports up to the deactivated member's manager. Reactivating attaches them to the nearest active ancestor.
+- Reassigning moves a member to a new manager the actor also sits above, who satisfies S4, and who is not inside the member's own subtree.
+- After any move, priorities for the moved subtree are recomputed top-down (manager + 1).
+- Role, status, `managed_by` and `priority` are NEVER changed by a direct column update from the app. Only these functions change them.
+
+## Visibility
+
+- Staff directory (names, roles, status) stays agency-wide for coordinator and above; a carer sees only their own row. This is the existing `memberships_read` policy. Do not narrow it: cover for a sick carer and the "nobody forgotten" dashboard need the whole agency.
+- The TREE decides who can change whom and who sees the audit and activity views. `public.my_team()` returns the caller and everyone beneath them (siblings and other branches are invisible). Later audit views build on it.
+
+## Operator and fencing
+
+- The privileged path (service role, SQL editor, migrations) can repair anything, but S1 to S7 still apply to it.
+- `private.create_owner(agency_id, user_id, full_name)` creates an agency's owner. It is for operators and tests only (granted to `service_role`, not to `authenticated`).
+- Everything a signed-in user changes goes through a function that takes the agency lock first (only active staff take it), then re-reads the actor fresh. See `CLAUDE.md`.
+- `private.contain_agency` still deactivates everyone, including the owner, and still requires READ COMMITTED.
