@@ -39,6 +39,8 @@ create table public.agencies (
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
+comment on column public.agencies.status is
+  'Informational in v1: does NOT block access. To contain an agency, deactivate its memberships. Enforcement (suspended = read-only, closed = no access after export) is designed with the billing phase.';
 
 create table public.agency_settings (
   agency_id                      uuid primary key
@@ -136,6 +138,35 @@ begin
          (new.id, 'admin', true, true);
   return new;
 end $$;
+
+create function private.keep_one_active_admin()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  -- Privileged paths (service role, SQL editor, migrations) have no auth.uid()
+  -- and can repair an agency.
+  if (select auth.uid()) is null then
+    return new;
+  end if;
+  if old.role = 'admin' and old.status = 'active'
+     and (new.role <> 'admin' or new.status <> 'active') then
+    -- Serialise concurrent changes in the same agency.
+    perform 1 from public.agencies a where a.id = old.agency_id for update;
+    if not exists (
+      select 1 from public.memberships m
+      where m.agency_id = old.agency_id
+        and m.role = 'admin' and m.status = 'active'
+        and m.id <> old.id
+    ) then
+      raise exception 'An agency must keep at least one active admin';
+    end if;
+  end if;
+  return new;
+end $$;
+
+create trigger memberships_keep_one_active_admin
+  before update of role, status on public.memberships
+  for each row execute function private.keep_one_active_admin();
 
 create trigger agencies_set_updated_at before update on public.agencies
   for each row execute function private.set_updated_at();
