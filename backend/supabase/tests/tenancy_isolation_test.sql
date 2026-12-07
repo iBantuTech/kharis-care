@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(40);
+select plan(45);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 create function pg_temp.u(n text) returns uuid language sql immutable as $$
@@ -215,23 +215,49 @@ select is(pg_temp.sel_as('authenticated', pg_temp.u('adminB'),
     'select count(*)::int as n from public.agencies'),
   pg_temp.n(0), '37 a deactivated member loses access at once');
 
+-- ===== 38-45: stale authority, settings fencing, containment =====
+-- (adminA2 was deactivated in test 34; adminA1 is the last active admin of A.)
+-- These run as 'postgres' so row-level security is bypassed: they prove the
+-- triggers hold even when a policy decision was made from an old snapshot.
 select ok(
   pg_temp.exec_as('postgres', pg_temp.u('adminA2'),
-    $$update public.memberships set status='active' where user_id = '$$ || pg_temp.u('adminA2') || $$'$$)
+    format($q$update public.memberships set status = 'active' where user_id = %L$q$, pg_temp.u('adminA2')))
     like '%admin access changed%',
-  '38 deactivated admin cannot reactivate themselves, even with RLS bypassed');
+  '38 a deactivated admin cannot reactivate themselves, even with RLS bypassed');
 
 select ok(
   pg_temp.exec_as('postgres', pg_temp.u('adminA1'),
-    $$update public.memberships set full_name='x' where user_id = '$$ || pg_temp.u('carerB') || $$'$$)
+    format($q$update public.memberships set full_name = 'x' where user_id = %L$q$, pg_temp.u('carerB')))
     like 'error:%',
-  '39 admin of A cannot write agency B rows, even with RLS bypassed');
+  '39 an admin of A cannot write agency B rows, even with RLS bypassed');
 
 select is(
   pg_temp.exec_as('postgres', pg_temp.u('adminA1'),
-    $$update public.memberships set full_name='x' where user_id = '$$ || pg_temp.u('carerA') || $$'$$),
-  'ok:1',
-  '40 legitimate admin write is unaffected');
+    format($q$update public.memberships set full_name = 'x' where user_id = %L$q$, pg_temp.u('carerA'))),
+  'ok:1', '40 a legitimate admin write is unaffected');
+
+select ok(
+  pg_temp.exec_as('postgres', pg_temp.u('adminA2'),
+    format($q$update public.agency_settings set geo_radius_m = 200 where agency_id = %L$q$, pg_temp.u('agencyA')))
+    like '%admin access changed%',
+  '41 a deactivated admin cannot change agency settings');
+
+select is(
+  pg_temp.exec_as('postgres', pg_temp.u('adminA1'),
+    format($q$update public.agency_settings set geo_radius_m = 200 where agency_id = %L$q$, pg_temp.u('agencyA'))),
+  'ok:1', '42 an active admin can change agency settings');
+
+select is(private.contain_agency(pg_temp.u('agencyA')), 3,
+  '43 containment deactivates every remaining member of the agency');
+
+select is(pg_temp.sel_as('authenticated', pg_temp.u('adminA1'),
+    'select count(*)::int as n from public.agencies'),
+  pg_temp.n(0), '44 a contained agency loses access at once');
+
+select ok(coalesce(pg_temp.sel_as('authenticated', pg_temp.u('adminA1'),
+    format('select private.contain_agency(%L)', pg_temp.u('agencyA'))) ->> 'error', '')
+    like 'permission denied%',
+  '45 signed-in users cannot call containment');
 
 select * from finish();
 rollback;

@@ -139,6 +139,62 @@ begin
   return new;
 end $$;
 
+-- 6a. Write fencing for admin changes (membership, agency, settings).
+--
+-- Rules, in the order they run on every admin write:
+--   1. lock_actor_agency (statement trigger): take ONE lock per agency before
+--      any row lock, so admin writes and operator containment always lock in
+--      the same order and cannot deadlock each other.
+--   2. recheck_admin_authority (row trigger): after the row lock, with a fresh
+--      snapshot, confirm the actor is still an active admin of that agency.
+--      Revocation therefore takes effect for writes that were already running.
+--   3. keep_one_active_admin (row trigger, memberships only): an agency can
+--      never lose its last active admin through the API.
+-- Privileged paths (service role, SQL editor, migrations) have no auth.uid():
+-- they skip rules 1 to 3, so they can always repair an agency. They must use
+-- private.contain_agency() when containing an agency (see below).
+
+create function private.lock_actor_agency()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+declare v_agency uuid;
+begin
+  if (select auth.uid()) is null then
+    return null;
+  end if;
+  -- agency_id cannot be changed through the API, so this read is stable.
+  select m.agency_id into v_agency from public.memberships m
+    where m.user_id = (select auth.uid());
+  if v_agency is not null then
+    perform pg_advisory_xact_lock(hashtextextended(v_agency::text, 0));
+  end if;
+  return null;
+end $$;
+
+create function private.recheck_admin_authority()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+declare v_agency uuid;
+begin
+  if (select auth.uid()) is null then
+    return new;  -- privileged paths (service role, SQL editor, migrations)
+  end if;
+  v_agency := (case tg_table_name
+                 when 'agencies' then to_jsonb(old) ->> 'id'
+                 else to_jsonb(old) ->> 'agency_id' end)::uuid;
+  -- Runs after the row lock, with a fresh snapshot: waits for any in-flight
+  -- change to the actor's own membership, then rechecks the latest version.
+  perform 1 from public.memberships m
+    where m.user_id = (select auth.uid())
+      and m.agency_id = v_agency
+      and m.role = 'admin' and m.status = 'active'
+    for share;
+  if not found then
+    raise exception 'Your admin access changed while this request was running';
+  end if;
+  return new;
+end $$;
+
 create function private.keep_one_active_admin()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
@@ -164,32 +220,54 @@ begin
   return new;
 end $$;
 
+-- Operator containment: takes the same agency lock first, then deactivates
+-- every member. Call it from the SQL editor or service role, never from the
+-- API. If it errors, containment is NOT complete: run it again and check.
+create function private.contain_agency(p_agency_id uuid)
+returns integer language plpgsql security definer set search_path = ''
+as $$
+declare n integer;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_agency_id::text, 0));
+  update public.memberships
+     set status = 'deactivated', deactivated_at = now()
+   where agency_id = p_agency_id and status <> 'deactivated';
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke all on function private.contain_agency(uuid) from public, anon, authenticated;
+
+-- Trigger names matter: row triggers on the same event fire alphabetically,
+-- so the authority recheck (check_...) runs before keep_one_active_admin.
+create trigger memberships_00_lock_agency
+  before update on public.memberships
+  for each statement execute function private.lock_actor_agency();
+create trigger memberships_check_actor_authority
+  before update on public.memberships
+  for each row execute function private.recheck_admin_authority();
 create trigger memberships_keep_one_active_admin
   before update of role, status on public.memberships
   for each row execute function private.keep_one_active_admin();
 
-create function private.recheck_admin_authority()
-returns trigger language plpgsql security definer set search_path = ''
-as $$
-begin
-  if (select auth.uid()) is null then
-    return new;  -- privileged paths (service role, SQL editor, migrations)
-  end if;
-  -- Runs after the row lock, with a fresh snapshot: waits for any in-flight
-  -- change to the actor's own membership, then rechecks the latest version.
-  perform 1 from public.memberships m
-    where m.user_id = (select auth.uid())
-      and m.agency_id = old.agency_id
-      and m.role = 'admin' and m.status = 'active'
-    for share;
-  if not found then
-    raise exception 'Your admin access changed while this request was running';
-  end if;
-  return new;
-end $$;
+create trigger agencies_00_lock_agency
+  before update on public.agencies
+  for each statement execute function private.lock_actor_agency();
+create trigger agencies_check_actor_authority
+  before update on public.agencies
+  for each row execute function private.recheck_admin_authority();
 
-create trigger memberships_check_actor_authority
-  before update on public.memberships
+create trigger agency_settings_00_lock_agency
+  before update on public.agency_settings
+  for each statement execute function private.lock_actor_agency();
+create trigger agency_settings_check_actor_authority
+  before update on public.agency_settings
+  for each row execute function private.recheck_admin_authority();
+
+create trigger surface_00_lock_agency
+  before update on public.role_surface_settings
+  for each statement execute function private.lock_actor_agency();
+create trigger surface_check_actor_authority
+  before update on public.role_surface_settings
   for each row execute function private.recheck_admin_authority();
 
 create trigger agencies_set_updated_at before update on public.agencies
