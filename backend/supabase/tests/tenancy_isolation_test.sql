@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(45);
+select plan(46);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 create function pg_temp.u(n text) returns uuid language sql immutable as $$
@@ -258,6 +258,11 @@ select ok(coalesce(pg_temp.sel_as('authenticated', pg_temp.u('adminA1'),
     format('select private.contain_agency(%L)', pg_temp.u('agencyA'))) ->> 'error', '')
     like 'permission denied%',
   '45 signed-in users cannot call containment');
+
+select is(pg_temp.sel_as('service_role', null,
+    format('select private.contain_agency(%L)', pg_temp.u('agencyB'))),
+  jsonb_build_array(jsonb_build_object('contain_agency', 1)),
+  '46 the service role can run containment');
 
 select * from finish();
 rollback;

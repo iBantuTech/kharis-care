@@ -142,9 +142,10 @@ end $$;
 -- 6a. Write fencing for admin changes (membership, agency, settings).
 --
 -- Rules, in the order they run on every admin write:
---   1. lock_actor_agency (statement trigger): take ONE lock per agency before
---      any row lock, so admin writes and operator containment always lock in
---      the same order and cannot deadlock each other.
+--   1. lock_actor_agency (statement trigger): an active admin takes ONE lock
+--      per agency before any row lock, so admin writes and operator
+--      containment always lock in the same order and cannot deadlock each
+--      other. Non-admins never take it (they cannot write anyway).
 --   2. recheck_admin_authority (row trigger): after the row lock, with a fresh
 --      snapshot, confirm the actor is still an active admin of that agency.
 --      Revocation therefore takes effect for writes that were already running.
@@ -162,9 +163,13 @@ begin
   if (select auth.uid()) is null then
     return null;
   end if;
-  -- agency_id cannot be changed through the API, so this read is stable.
+  -- Only an active admin can take the lock. Everyone else is stopped by
+  -- row-level security anyway, and must not be able to stall the agency's
+  -- legitimate admin writes or operator containment. agency_id cannot be
+  -- changed through the API, so this read is stable.
   select m.agency_id into v_agency from public.memberships m
-    where m.user_id = (select auth.uid());
+    where m.user_id = (select auth.uid())
+      and m.role = 'admin' and m.status = 'active';
   if v_agency is not null then
     perform pg_advisory_xact_lock(hashtextextended(v_agency::text, 0));
   end if;
@@ -236,12 +241,31 @@ begin
   return n;
 end $$;
 revoke all on function private.contain_agency(uuid) from public, anon, authenticated;
+-- The operator's own role (service_role, or postgres in the SQL editor) can run it.
+grant usage on schema private to service_role;
+grant execute on function private.contain_agency(uuid) to service_role;
+
+-- Provisioning: adding a member takes the same agency lock, so containment
+-- either sees the new member (and deactivates it) or runs first and the new
+-- member is a deliberate later addition. Privileged REACTIVATION of a member
+-- during containment is not locked: in the same transaction, first run
+--   select pg_advisory_xact_lock(hashtextextended('<agency uuid>', 0));
+create function private.lock_agency_on_membership_insert()
+returns trigger language plpgsql set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended(new.agency_id::text, 0));
+  return new;
+end $$;
 
 -- Trigger names matter: row triggers on the same event fire alphabetically,
 -- so the authority recheck (check_...) runs before keep_one_active_admin.
 create trigger memberships_00_lock_agency
   before update on public.memberships
   for each statement execute function private.lock_actor_agency();
+create trigger memberships_00_lock_agency_insert
+  before insert on public.memberships
+  for each row execute function private.lock_agency_on_membership_insert();
 create trigger memberships_check_actor_authority
   before update on public.memberships
   for each row execute function private.recheck_admin_authority();
