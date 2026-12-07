@@ -228,11 +228,23 @@ end $$;
 -- Operator containment: takes the same agency lock first, then deactivates
 -- every member. Call it from the SQL editor or service role, never from the
 -- API. If it errors, containment is NOT complete: run it again and check.
+--
+-- REQUIRES the READ COMMITTED isolation level (the Supabase default) and
+-- refuses to run under any other. Under REPEATABLE READ or SERIALIZABLE the
+-- transaction's snapshot is taken before the lock wait, so the update below
+-- could not see a member committed by the lock holder while we waited, and
+-- containment would report success with that member still active. Under READ
+-- COMMITTED the update gets a fresh snapshot after the lock is held, so it
+-- sees every membership committed under lock_agency_on_membership_insert.
 create function private.contain_agency(p_agency_id uuid)
 returns integer language plpgsql security definer set search_path = ''
 as $$
 declare n integer;
 begin
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'contain_agency must run under READ COMMITTED, not %',
+      current_setting('transaction_isolation');
+  end if;
   perform pg_advisory_xact_lock(hashtextextended(p_agency_id::text, 0));
   update public.memberships
      set status = 'deactivated', deactivated_at = now()
