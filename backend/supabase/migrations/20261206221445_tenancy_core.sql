@@ -168,6 +168,30 @@ create trigger memberships_keep_one_active_admin
   before update of role, status on public.memberships
   for each row execute function private.keep_one_active_admin();
 
+create function private.recheck_admin_authority()
+returns trigger language plpgsql security definer set search_path = ''
+as $$
+begin
+  if (select auth.uid()) is null then
+    return new;  -- privileged paths (service role, SQL editor, migrations)
+  end if;
+  -- Runs after the row lock, with a fresh snapshot: waits for any in-flight
+  -- change to the actor's own membership, then rechecks the latest version.
+  perform 1 from public.memberships m
+    where m.user_id = (select auth.uid())
+      and m.agency_id = old.agency_id
+      and m.role = 'admin' and m.status = 'active'
+    for share;
+  if not found then
+    raise exception 'Your admin access changed while this request was running';
+  end if;
+  return new;
+end $$;
+
+create trigger memberships_check_actor_authority
+  before update on public.memberships
+  for each row execute function private.recheck_admin_authority();
+
 create trigger agencies_set_updated_at before update on public.agencies
   for each row execute function private.set_updated_at();
 create trigger agency_settings_set_updated_at before update on public.agency_settings
