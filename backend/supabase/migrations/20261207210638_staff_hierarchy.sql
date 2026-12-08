@@ -125,15 +125,23 @@ revoke all on function private.subtree(uuid) from public;
 -- touches it. Because each edge has the child's priority = parent's + 1 and
 -- carers manage nobody, priority strictly increases down every chain, so no
 -- cycle can exist (S6).
+--
+-- Concurrency (privileged writes have no agency lock of their own): each edge
+-- check takes FOR SHARE on the manager row. A concurrent change to that
+-- manager therefore either waits for this transaction to commit (and its own
+-- check then sees the new report) or commits first (and this check, under
+-- READ COMMITTED, reads the manager's latest version). REPEATABLE READ would
+-- check against an old snapshot, so structural writes refuse it.
 create function private.assert_member_fits(p_member public.memberships)
-returns void language plpgsql stable security definer set search_path = ''
+returns void language plpgsql security definer set search_path = ''
 as $$
 declare v_mgr public.memberships;
 begin
   if p_member.managed_by is null then
     return;  -- the owner: row checks and the unique index cover it
   end if;
-  select * into v_mgr from public.memberships m where m.id = p_member.managed_by;
+  select * into v_mgr from public.memberships m where m.id = p_member.managed_by
+     for share;
   if v_mgr.role = 'carer' then
     raise exception 'A carer cannot manage anyone (member %)', p_member.id
       using errcode = '23514';
@@ -156,6 +164,10 @@ returns trigger language plpgsql security definer set search_path = ''
 as $$
 declare v_row public.memberships;
 begin
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'Changes to the staff tree must run under READ COMMITTED, not %',
+      current_setting('transaction_isolation');
+  end if;
   -- Deferred: read the row as it is now, not as it was when queued.
   select * into v_row from public.memberships m where m.id = new.id;
   if not found then
@@ -257,6 +269,7 @@ begin
   -- 3. Re-read the actor with a fresh snapshot (and hold it) now the lock is held.
   select * into v_actor from public.memberships m
    where m.id = v_actor.id
+     and m.user_id = v_uid
      and m.agency_id = v_actor.agency_id
      and m.status = 'active'
    for share;

@@ -111,21 +111,20 @@ language sql as $$
 $$;
 
 -- my_team as a signed-in user: names in returned order ('?' for no name).
+-- An error comes back as its message, so it can never pass for an empty team.
 create function pg_temp.team(n text) returns text language sql as $$
-  select coalesce(pg_temp.sel_as('authenticated', pg_temp.u(n),
+  select coalesce(r ->> 'error', r -> 0 ->> 's', '') from (select pg_temp.sel_as('authenticated', pg_temp.u(n),
     'select string_agg(coalesce(full_name, ''?''), '','' order by ord) as s
        from public.my_team() with ordinality
-         as x(membership_id, user_id, full_name, role, status, priority, managed_by, depth, path, ord)')
-    -> 0 ->> 's', '')
+         as x(membership_id, user_id, full_name, role, status, priority, managed_by, depth, path, ord)') as r) q
 $$;
 
 -- my_team as a signed-in user: depth:path in returned order.
 create function pg_temp.team_paths(n text) returns text language sql as $$
-  select coalesce(pg_temp.sel_as('authenticated', pg_temp.u(n),
+  select coalesce(r ->> 'error', r -> 0 ->> 's', '') from (select pg_temp.sel_as('authenticated', pg_temp.u(n),
     'select string_agg(depth || '':'' || path, '','' order by ord) as s
        from public.my_team() with ordinality
-         as x(membership_id, user_id, full_name, role, status, priority, managed_by, depth, path, ord)')
-    -> 0 ->> 's', '')
+         as x(membership_id, user_id, full_name, role, status, priority, managed_by, depth, path, ord)') as r) q
 $$;
 
 -- ===== Fake data =====
