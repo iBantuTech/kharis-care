@@ -1,6 +1,6 @@
 ﻿begin;
 create extension if not exists pgtap with schema extensions;
-select plan(61);
+select plan(72);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -136,13 +136,16 @@ select pg_temp.u(n), n || '@test.local'
     'm_owner', 'm_admin2', 'm_admin3', 'm_mgr', 'm_coord', 'm_carer',
     'mm_coord', 'mm_carer', 'mc_carer', 'm_x1', 'm_x2',
     't_a', 't_b', 't_c', 't_d', 't_e', 't_f', 't_g',
-    'outsider']) n;
+    'outsider']
+    || array(select 'd_' || i from generate_series(1, 50) i)
+    || array['d_x1', 'd_x2', 'd_x3']) n;
 
 insert into public.agencies (id, name, country_code, time_zone) values
   (pg_temp.u('agencyH'), 'Agency H', 'GB', 'Europe/London'),
   (pg_temp.u('agencyK'), 'Agency K', 'GB', 'Europe/London'),
   (pg_temp.u('agencyM'), 'Agency M', 'GB', 'Europe/London'),
-  (pg_temp.u('agencyT'), 'Agency T', 'GB', 'Europe/London');
+  (pg_temp.u('agencyT'), 'Agency T', 'GB', 'Europe/London'),
+  (pg_temp.u('agencyD'), 'Agency D', 'GB', 'Europe/London');
 
 do $$
 begin
@@ -221,7 +224,7 @@ select is(pg_temp.shape('h_admin2') || ' ; ' || pg_temp.shape('h_admin3'),
   'admin|2|h_owner|active|Agency H ; admin|3|h_admin2|active|Agency H',
   'S17 the rejected cycle left the tree unchanged');
 
--- ===== A01-A28: add_member, as signed-in users =====
+-- ===== A01-A32: add_member, as signed-in users =====
 select is(pg_temp.add_try('m_owner', 'm_admin2', 'admin', 'm_admin2'), 'ok:1',
   'A01 an admin adds an admin');
 select is(pg_temp.shape('m_admin2'), 'admin|2|m_owner|active|Agency M',
@@ -294,6 +297,14 @@ select ok(coalesce(pg_temp.sel_as('authenticated', pg_temp.u('m_owner'),
     format('select private.create_owner(%L, %L, %L)', pg_temp.u('agencyM'), pg_temp.u('m_x2'), 'x')) ->> 'error', '')
     like 'permission denied%',
   'A27 signed-in users cannot call create_owner');
+select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', null) like '%A name is required%',
+  'A29 add_member refuses a member with no name');
+select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', '   ') like '%A name is required%',
+  'A30 add_member refuses a blank name');
+select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', E'\t\t') like '%A name is required%',
+  'A31 add_member refuses a tab-only name');
+select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', E'\n\n') like '%A name is required%',
+  'A32 add_member refuses a newline-only name');
 select lives_ok('set constraints all immediate',
   'A28 every tree built by add_member passes the structure rules');
 set constraints all deferred;
@@ -309,7 +320,10 @@ begin
   perform pg_temp.add_as('t_b', 't_c', 'coordinator', 'C');
   perform pg_temp.add_as('t_d', 't_e', 'coordinator', 'E');
   perform pg_temp.add_as('t_a', 't_f', 'carer', 'F');
-  perform pg_temp.add_as('t_a', 't_g', 'carer', null);
+  -- t_g has no name. add_member now requires one, so t_g is added through the
+  -- privileged path (still allowed there) to keep the "no name" path tests.
+  insert into public.memberships (user_id, agency_id, role, full_name, managed_by, priority)
+  values (pg_temp.u('t_g'), pg_temp.u('agencyT'), 'carer', null, pg_temp.mid('t_a'), null);
 end $$;
 
 select is(pg_temp.team('t_a'), 'A,B,D,F,?,C,E',
@@ -334,6 +348,35 @@ select is(pg_temp.team('outsider'), '', 'T10 a user with no membership sees noth
 select ok(coalesce(pg_temp.sel_as('anon', null, 'select * from public.my_team()') ->> 'error', '')
     like 'permission denied%',
   'T11 anonymous users cannot call my_team');
+
+-- ===== L01-L07: the tree is at most 50 levels deep (S8) =====
+-- d_1 (owner, level 1) manages admin d_2, who manages d_3, and so on down to d_50.
+do $$
+begin
+  perform private.create_owner(pg_temp.u('agencyD'), pg_temp.u('d_1'), 'D1');
+  for i in 2..50 loop
+    perform pg_temp.add_as('d_' || (i - 1), 'd_' || i, 'admin', 'D' || i);
+  end loop;
+end $$;
+
+select is((select priority from public.memberships where user_id = pg_temp.u('d_50')), 50,
+  'L01 the tree can reach level 50');
+select ok(pg_temp.add_try('d_50', 'd_x1', 'carer', 'x') like '%cannot be deeper than 50 levels%',
+  'L02 a member at level 50 cannot add a carer below them');
+select ok(pg_temp.add_try('d_50', 'd_x1', 'admin', 'x') like '%cannot be deeper than 50 levels%',
+  'L03 a member at level 50 cannot add an admin below them');
+select is(pg_temp.add_try('d_49', 'd_x2', 'carer', 'x'), 'ok:1',
+  'L04 a member at level 49 can still add a carer (who sits at level 50)');
+select ok(pg_temp.try_struct(pg_temp.ins('d_x3', 'agencyD', 'carer', 'd_50', null))
+    like '%cannot be deeper than 50 levels%',
+  'L05 the privileged path cannot go below level 50 either');
+select is(pg_temp.sel_as('authenticated', pg_temp.u('d_1'),
+    'select count(*)::int as n from public.my_team()'),
+  jsonb_build_array(jsonb_build_object('n', 51)),
+  'L06 my_team from the owner reaches every level: 50 staff and the carer at level 50');
+select lives_ok('set constraints all immediate',
+  'L07 the 50-level tree passes every structure rule');
+set constraints all deferred;
 
 -- ===== D01-D03: no direct writes to memberships =====
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('m_owner'),

@@ -18,12 +18,13 @@ Every agency has a chain of authority. Whoever adds a person becomes that person
 ## Structure rules (data integrity; always enforced, including on the privileged path)
 
 S1. `managed_by` points to a membership in the SAME agency (composite foreign key on `(agency_id, managed_by)`).
-S2. Exactly one root per agency: `managed_by` is null if and only if the member is the owner (role `admin`, priority 1). One owner per agency (unique partial index).
+S2. At most one owner per agency, and every member's chain ends at it. `managed_by` is null if and only if the member is the owner (role `admin`, priority 1). One owner per agency (unique partial index).
 S3. Every non-owner has a manager. The manager is never a carer.
 S4. The manager must outrank the member: the manager's role is strictly higher than the member's role, OR both are `admin` (an admin may manage an admin below them).
 S5. Priority: carers NULL; everyone else `manager.priority + 1`.
 S6. No cycles. S4 and S5 together make cycles impossible because priority strictly increases going down. Prove it with a test.
 S7. A rule that must hold across rows (S3 to S5) is enforced with a DEFERRABLE `INITIALLY DEFERRED` constraint trigger, so a later task can rewrite a whole subtree in one transaction.
+S8. The tree is at most 50 levels deep. A member's level is their priority, or their manager's priority + 1 for a carer, and it may not exceed 50. `add_member` (and, in Task 2, reassign) fails with a clear message at the limit, so `my_team()` never cuts anyone off.
 
 ## Who can ADD a member (through `public.add_member`, never by a direct insert)
 
@@ -34,7 +35,7 @@ S7. A rule that must hold across rows (S3 to S5) is enforced with a DEFERRABLE `
 | registered_manager | coordinator, carer                                                |
 | admin              | admin (always below them), registered_manager, coordinator, carer |
 
-The new member is managed by the actor, gets priority actor + 1 (NULL for a carer), and starts `active`. Nobody can add their own role or a higher one, except an admin adding an admin below them.
+The new member is managed by the actor, gets priority actor + 1 (NULL for a carer), and starts `active`. A name is required (rotas need one). Nobody can add their own role or a higher one, except an admin adding an admin below them.
 
 ## Who can CHANGE a member (Task 2, listed here so the design is whole)
 
