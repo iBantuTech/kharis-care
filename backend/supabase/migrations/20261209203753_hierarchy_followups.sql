@@ -3,6 +3,21 @@
 -- needs a name). Migration 2 is merged, so this replaces two of its functions
 -- with CREATE OR REPLACE (their grants are kept). Nothing else changes.
 
+-- 0. Preflight: S8 is new, and replacing functions does not re-check existing
+-- rows. S5 already holds on every row (priority = manager's priority + 1), so a
+-- member's level is their manager's priority + 1. Fail loudly if any member
+-- already sits deeper than 50 levels; there is no automatic repair.
+do $$
+begin
+  if exists (select 1
+               from public.memberships m
+               join public.memberships mgr on mgr.id = m.managed_by
+              where mgr.priority + 1 > 50) then
+    raise exception 'hierarchy_followups migration: some members sit deeper than 50 levels. '
+      'Move them higher in the tree (privileged path) before applying this migration.';
+  end if;
+end $$;
+
 -- 1. S8: the structure check also enforces the 50-level limit, on every path,
 -- the privileged one included. A member's level is their manager's priority
 -- + 1 (for staff that is their own priority), so the limit holds for carers too.
@@ -53,7 +68,7 @@ begin
   if p_user_id is null or p_role is null then
     raise exception 'A user and a role are required';
   end if;
-  if nullif(trim(p_full_name), '') is null then
+  if p_full_name is null or p_full_name !~ '\S' then
     raise exception 'A name is required';
   end if;
 

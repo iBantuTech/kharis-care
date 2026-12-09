@@ -1,6 +1,6 @@
 ﻿begin;
 create extension if not exists pgtap with schema extensions;
-select plan(70);
+select plan(72);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -224,7 +224,7 @@ select is(pg_temp.shape('h_admin2') || ' ; ' || pg_temp.shape('h_admin3'),
   'admin|2|h_owner|active|Agency H ; admin|3|h_admin2|active|Agency H',
   'S17 the rejected cycle left the tree unchanged');
 
--- ===== A01-A30: add_member, as signed-in users =====
+-- ===== A01-A32: add_member, as signed-in users =====
 select is(pg_temp.add_try('m_owner', 'm_admin2', 'admin', 'm_admin2'), 'ok:1',
   'A01 an admin adds an admin');
 select is(pg_temp.shape('m_admin2'), 'admin|2|m_owner|active|Agency M',
@@ -301,6 +301,10 @@ select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', null) like '%A name is req
   'A29 add_member refuses a member with no name');
 select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', '   ') like '%A name is required%',
   'A30 add_member refuses a blank name');
+select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', E'\t\t') like '%A name is required%',
+  'A31 add_member refuses a tab-only name');
+select ok(pg_temp.add_try('m_owner', 'm_x2', 'carer', E'\n\n') like '%A name is required%',
+  'A32 add_member refuses a newline-only name');
 select lives_ok('set constraints all immediate',
   'A28 every tree built by add_member passes the structure rules');
 set constraints all deferred;
