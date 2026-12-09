@@ -2,9 +2,19 @@
 -- Rules: backend/docs/staff-hierarchy.md (S8: at most 50 levels; add_member
 -- needs a name). Migration 2 is merged, so this replaces two of its functions
 -- with CREATE OR REPLACE (their grants are kept). Nothing else changes.
+--
+-- The Supabase CLI does not wrap a migration in a transaction, so this file
+-- opens and commits its own: it applies all-or-nothing, and the lock below
+-- holds until the new functions are in place.
+begin;
 
 -- 0. Preflight: S8 is new, and replacing functions does not re-check existing
--- rows. S5 already holds on every row (priority = manager's priority + 1), so a
+-- rows. Lock memberships first (reads still allowed; inserts, updates and
+-- deletes wait until this migration commits), so an old add_member call cannot
+-- add an over-limit member after the check.
+lock table public.memberships in share mode;
+
+-- S5 already holds on every row (priority = manager's priority + 1), so a
 -- member's level is their manager's priority + 1. Fail loudly if any member
 -- already sits deeper than 50 levels; there is no automatic repair.
 do $$
@@ -119,3 +129,5 @@ begin
   returning id into v_id;
   return v_id;
 end $$;
+
+commit;
