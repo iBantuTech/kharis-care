@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(61);
+select plan(74);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -337,6 +337,71 @@ select is(pg_temp.shape('q3'), 'coordinator|2|q|active',
   'Y02 the report goes to the nearest active person above, not the deactivated manager');
 select lives_ok('set constraints all immediate',
   'Y03 the tree passes every structure rule after the move');
+set constraints all deferred;
+
+-- ===== N01-N13: authority comes from the locked chain (migration 6) =====
+-- Agency M: owner m manages managers m1 and m2; m1 manages coordinator mc,
+-- who manages carer mcc. An operator then moves mc (mcc stays under mc) from
+-- m1 to m2 by hand. From then on m1 must be refused and m2 allowed: every
+-- decision is taken from the rows as they are now.
+insert into auth.users (id, email)
+select pg_temp.u(n), n || '@test.local'
+  from unnest(array['m', 'm1', 'm2', 'mc', 'mcc']) n;
+insert into public.agencies (id, name, country_code, time_zone) values
+  (pg_temp.u('agencyM'), 'Agency M', 'GB', 'Europe/London');
+do $$
+begin
+  perform private.create_owner(pg_temp.u('agencyM'), pg_temp.u('m'), 'M');
+  perform pg_temp.add_as('m', 'm1', 'registered_manager', 'M1');
+  perform pg_temp.add_as('m', 'm2', 'registered_manager', 'M2');
+  perform pg_temp.add_as('m1', 'mc', 'coordinator', 'MC');
+  perform pg_temp.add_as('mc', 'mcc', 'carer', 'MCC');
+end $$;
+
+-- The operator's hand edit (privileged path), taking the agency lock first as
+-- staff-hierarchy.md asks. mc keeps priority 3, because m2 is also at 2.
+do $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended(pg_temp.u('agencyM')::text, 0));
+  update public.memberships set managed_by = pg_temp.mid('m2')
+   where id = pg_temp.mid('mc');
+end $$;
+select lives_ok('set constraints all immediate',
+  'N01 the operator''s move passes every structure rule');
+set constraints all deferred;
+
+select ok(pg_temp.rename_try('m1', pg_temp.mid('mc'), 'x') like '%You cannot change this member%',
+  'N02 after the move, the old manager cannot rename the member');
+select ok(pg_temp.deact('m1', pg_temp.mid('mc')) like '%You cannot change this member%',
+  'N03 after the move, the old manager cannot deactivate the member');
+select is(pg_temp.rename_try('m2', pg_temp.mid('mc'), 'MC renamed by M2'), 'ok:1',
+  'N04 after the move, the new manager can rename the member');
+select is(pg_temp.deact('m2', pg_temp.mid('mc')), 'ok:1',
+  'N05 after the move, the new manager can deactivate the member');
+select is(pg_temp.shape('mcc') || ' ; ' || pg_temp.shape('mc'),
+  'carer|-|m2|active ; coordinator|3|m2|deactivated',
+  'N06 the team goes to the new manager, never to the old one');
+select ok(pg_temp.react('m1', pg_temp.mid('mc')) like '%You cannot change this member%',
+  'N07 after the move, the old manager cannot reactivate the member');
+select is(pg_temp.react('m2', pg_temp.mid('mc')), 'ok:done',
+  'N08 after the move, the new manager can reactivate the member');
+select is(pg_temp.shape('mc'), 'coordinator|3|m2|active',
+  'N09 the reactivated member is back under the new manager');
+
+select is(
+  (select array_agg(c.membership_id order by c.depth)
+     from private.lock_chain(pg_temp.mid('mcc')) c),
+  array[pg_temp.mid('mcc'), pg_temp.mid('m2'), pg_temp.mid('m')],
+  'N10 lock_chain returns the member first and the owner last');
+select is((select count(*)::int from private.lock_chain(pg_temp.u('nobody'))), 0,
+  'N11 lock_chain returns no rows for an unknown id');
+select ok(not has_function_privilege('authenticated', 'private.lock_chain(uuid)', 'execute')
+      and not has_function_privilege('anon', 'private.lock_chain(uuid)', 'execute')
+      and not has_function_privilege('authenticated', 'private.move_reports_to(uuid, uuid)', 'execute')
+      and not has_function_privilege('anon', 'private.move_reports_to(uuid, uuid)', 'execute'),
+  'N12 signed-in and anonymous users cannot call the new helpers');
+select lives_ok('set constraints all immediate',
+  'N13 the tree passes every structure rule after these changes');
 set constraints all deferred;
 
 select * from finish();
