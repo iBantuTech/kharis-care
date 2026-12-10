@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person).
 
 ## 1. Migrations
 
@@ -18,6 +18,9 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210141436_change_member_role.sql` (M8): `change_member_role`. No new tables, columns or helpers.
 - `20261210152152_audit_events.sql` (M9): the audit table `audit_events`, its immutability triggers, `my_team_ids`, `record_audit`, the read policy and grants. Rules in [audit-events.md](audit-events.md).
 - `20261210153720_audit_wiring.sql` (M10): exact copies of `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, `create_owner` and `contain_agency`, each with one `record_audit` call added and nothing else changed. Grants kept.
+- `20261210192946_clients.sql` (M11): the `clients` table, its row checks and indexes, the commit-time responsible-person rule (a trigger on `clients` and one on `memberships`), the `updated_at` trigger, the permanent-id trigger, the read policy and grants. Rules in [clients.md](clients.md).
+- `20261210194831_client_functions.sql` (M12): `assert_client_fields`, `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible` and the operator's `erase_client`.
+- `20261210200321_client_follow_responsible.sql` (M13): exact copies of `deactivate_member` and `change_member_role` (latest: M10), each with one variable and one block added that moves the member's clients to the receiver of their reports. Grants kept.
 
 ## 2. Tenancy (who belongs where)
 
@@ -111,6 +114,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `public.reassign_member(member, new manager)` (M7): active staff strictly above a member move them under a new manager who is the actor or below them, active, and outside the member's team. S4 applies, and for admin under admin the new manager's priority number must also be lower. The member's reports move with them and priorities are recomputed; the 50-level limit applies. Full rules and messages are in staff-hierarchy.md.
 - `public.change_member_role(member, new role)` (M8): active admins and managers strictly above a member promote or demote them. The new role must be one the actor may add, and the actor must outrank the current role; coordinators get "Coordinators cannot change roles". A promoted member stays if their manager can manage the new role, otherwise they move to the nearest active person above who can. A demoted member stays, and their direct reports the new role cannot manage move to the nearest active person above the member. Returns how many members changed manager. Full rules and messages are in staff-hierarchy.md.
 - All five member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked.
+- Since M13, `deactivate_member`, and `change_member_role` when demoting to carer, also move the member's clients to the person who receives their reports, with one `client.responsible_changed` event per client. Nothing else about them changed (section 6).
 - Since M10, `add_member`, `create_owner` and every member change write one audit event in the same transaction (section 5). The `TODO(audit)` comments left in M4 and M5 belong to function versions replaced in M6; those files are merged, so the stale comments stay.
 
 ### Removed in M2 (so nobody looks for them)
@@ -121,13 +125,13 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 ## 4. Fencing and containment
 
 - **The agency lock**: `pg_advisory_xact_lock(hashtextextended(agency_id::text, 0))`. Every write by a signed-in user takes it before any row lock, so writes in one agency and operator containment queue in the same order and cannot deadlock. Only active non-carer staff take it, so a carer or deactivated member cannot stall an agency.
-- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. The one exception is a carer renaming themselves: no lock, a single update that only matches while they are still active.
+- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, and since M12 `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible`, which lock the client `FOR UPDATE` instead of a member): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. The one exception is a carer renaming themselves: no lock, a single update that only matches while they are still active.
 - **The locked chain** (M6): every member change takes its authority decisions from `lock_chain`, so an operator's hand edit to a row in the chain either finishes first and is seen, or waits. Reassign locks the member's chain, then the new manager's. The new manager is locked with the agency filter before their chain is walked, so no row of another agency is ever locked.
 - `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
 - `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
 - `private.lock_agency_on_membership_insert()` (M1): takes the agency lock on every membership insert, so containment either sees a new member or runs first.
 - `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only. Since M10 it records `agency.contained` (operator), only when the agency exists; an unknown id still returns 0.
-- **READ COMMITTED is enforced in three places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), and the member-change functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data). All raise a clear error.
+- **READ COMMITTED is enforced in four places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), the member-change and client functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data), and `erase_client` (M12; it re-reads the client after taking the agency lock). All raise a clear error.
 - **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply. Hand edits to the staff tree must take the agency lock first (see above), so they queue behind member changes instead of racing them. Since M6, the locked chain also fences such edits in code.
 
 ## 5. Audit events (who did what to whom)
@@ -143,7 +147,7 @@ Rules, visibility and the action catalogue are in [audit-events.md](audit-events
   - `source` (`app`, `operator`, `system`): separates what a person did in the app from what an operator did. `system` is reserved.
   - `actor_membership_id`: who did it; null for operator and system.
   - `action`: a short code such as `member.deactivated`.
-  - `subject_type`, `subject_id`: what kind of thing it was done to (`member`, `agency`; `client` later), and which one. No foreign key on `subject_id`, because it can point at different tables.
+  - `subject_type`, `subject_id`: what kind of thing it was done to (`member`, `agency`, and since M12 `client`), and which one. No foreign key on `subject_id`, because it can point at different tables.
   - `details`: extra facts as ids and codes only, never names.
 
 ### Row rules
@@ -171,11 +175,69 @@ Rules, visibility and the action catalogue are in [audit-events.md](audit-events
 - `my_team_ids()` (M9): the caller's membership id and everyone beneath them, built on `subtree`. An inactive caller gets none. Callable by `authenticated` so the policy can use it.
 - `record_audit(agency, source, actor, action, subject type, subject id, details)` (M9): the only writer, one insert. Called from inside the functions that make a change. No API role can call it.
 
-## 6. Tests
+## 6. Clients (the people the agency cares for)
+
+Rules, statuses, who can do what and the erasure procedure are in [clients.md](clients.md).
+
+### Table
+
+- `public.clients` (M11): the minimum needed to schedule visits and geostamp them.
+  - `id`: permanent client id; later client records point at it.
+  - `agency_id`: the tenant wall. An agency with clients cannot be deleted.
+  - `display_name`, `preferred_name`: what staff see, and what the client likes to be called.
+  - `date_of_birth`: identification; age rules later.
+  - `address_line1`, `address_line2`, `town`, `postcode`: where visits happen.
+  - `latitude`, `longitude`: the geostamp point (both or neither).
+  - `status` (`active`, `on_hold`, `discharged`): whether visits can be scheduled.
+  - `responsible_member_id`: the coordinator or manager answerable for the client's care overall (not who visits on a day).
+  - `created_at`, `updated_at`: housekeeping.
+
+### Row rules
+
+- `clients_agency_id_id_key` (unique `(agency_id, id)`): lets later client tables link with `(agency_id, client_id)`, so they cannot point at another agency's client.
+- `clients_responsible_same_agency_fkey`: the responsible person is a member of the same agency (composite foreign key).
+- `clients_display_name_check`, `clients_preferred_name_check`, `clients_address_line1_check`, `clients_address_line2_check`, `clients_town_check`, `clients_postcode_check`: a real character, at most 200 (postcode 12); optional ones may be empty.
+- `clients_date_of_birth_check`: not in the future.
+- `clients_location_pair_check`, `clients_latitude_check`, `clients_longitude_check`: both or neither, and on the globe.
+- `clients_status_check`: one of the three statuses.
+
+### Indexes
+
+- `clients_status_idx` (agency, status): the dashboard's lists by status.
+- `clients_responsible_idx` (agency, responsible person): "my clients", moving clients when someone is deactivated or demoted, and the membership-side rule check; also serves the foreign key.
+- `clients_postcode_idx` (agency, postcode): grouping clients by area for rotas.
+
+### Triggers
+
+- `clients_set_updated_at` (M11): stamps `updated_at`, reusing `set_updated_at` (M1).
+- `client_id_immutable()` with trigger `clients_id_immutable` (M11, added after review): a client's id can never be changed, on any path, the service role and the SQL editor included, because the audit history and erasure requests identify the client by it.
+- `check_client_responsible()` (M11): the commit-time rule, a client's responsible person is active and not a carer. Holds the member's row `FOR SHARE`.
+  - `clients_responsible`: deferred constraint trigger on `clients`, when a client is added or its responsible person or agency changes. Not on detail or status edits.
+  - `memberships_client_responsible`: deferred constraint trigger on `memberships`, when a status or role changes. A member deactivated on the operator path (no signed-in user) may keep their clients, so `contain_agency` still works (the user's decision, 2026-12-10); becoming a carer is refused on every path.
+
+### Protection
+
+- `clients_read` (policy): an active coordinator, manager or admin of the agency sees all of its clients. Carers, deactivated members, other agencies, platform staff and `anon` see nothing.
+- Grants: `authenticated` may only select (column grants). `anon` has nothing. `service_role` keeps select, insert and update but cannot delete or truncate (the user's decision, 2026-12-10), so a client is deleted only through `erase_client`.
+
+### Helper (schema `private`)
+
+- `assert_client_fields(...)` (M12): the field checks shared by `add_client` and `update_client_details`, with plain messages. Not callable from the API.
+
+### Functions
+
+- `public.add_client(...)` (M12): an active coordinator or above adds a client whose responsible person is the caller or below them, active, not a carer. Starts `active`. Records `client.added`.
+- `public.update_client_details(client, ...)` (M12): the responsible person or anyone above them replaces the nine detail fields. Blank optional fields are saved as empty; a call that changes nothing writes no event. Records `client.updated` with the changed column names.
+- `public.set_client_status(client, status)` (M12): same authority; any move between the three statuses. Records `client.status_changed`.
+- `public.change_client_responsible(client, new person)` (M12): the current and the new responsible person must both be in the caller's branch; the new one active and not a carer. Records `client.responsible_changed`.
+- `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator). Refuses an id that was already erased (added after review), so a reused id cannot be erased by a retry.
+- Unknown clients, other agencies' clients and clients outside the caller's branch all get "You cannot change this client".
+
+## 7. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-355 tests in 10 files (Task 5).
+506 tests in 13 files (Task 6).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -217,3 +279,24 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - K01–K03 every event has exactly its catalogue keys, all eight actions occur, and no `details` contain a name.
   - G01–G04 the functions' grants are unchanged.
   - S01 a carer sees exactly their own event through the API.
+- `clients_test.sql` (50): Agency A (owner, admin, two manager branches with coordinators and carers, a deactivated coordinator), Agency X and a platform staff user; fixture clients inserted on the operator path.
+  - P01–P11 protection: no direct writes for signed-in users, nothing for `anon`, the service role can read but not delete or truncate, RLS on, and nobody can change a client's id.
+  - C01–C17 every row check, and a complete valid client.
+  - R01–R09 the commit-time rule: carers and deactivated members refused as responsible, a responsible coordinator made a carer refused on every path, a signed-in deactivation refused, the operator-path deactivation allowed (and the client still editable).
+  - U01 `updated_at` is set by the trigger.
+  - V01–V12 who sees what: owner, admin, managers and coordinators see all of the agency's clients; carers, deactivated members, other agencies, `anon` and platform staff do not.
+- `client_functions_test.sql` (82): Agency A as above plus a second deactivated coordinator, Agency X, and a login with no membership. Each call's result and events are stored, then checked.
+  - A01–A18 `add_client`: who may add, the branch, inactive and carer refusals, plain field messages, blank optional fields saved as empty.
+  - U01–U15 `update_client_details`: only changed columns listed, no event and no row change when nothing changed (resent coordinates included), the generic error.
+  - S01–S07 `set_client_status`: every move, discharged back to active included; same and unknown statuses refused.
+  - R01–R13 `change_client_responsible`: the both-sides branch rule and its refusals; authority follows the new responsible person.
+  - F01–F05 stale (deactivated) callers and a login with no membership.
+  - E01–E14 `erase_client`: service role only, every refusal, the operator event with only `request_ref`, the row gone, no audit row holding the client's name, address or date of birth, other clients untouched, and an erased id never erased again.
+  - K01–K04 every client event has exactly its catalogue keys; all five actions occur; no names or addresses in details.
+  - G01–G05 the grants.
+- `client_follow_test.sql` (19): Agency A with clients on several coordinators and managers (one manager deactivated on the operator path), and Agency Y.
+  - N01–N02 the safety net: copies of the two functions with the client move cut out are refused at commit.
+  - D01–D07 deactivation moves the clients to the receiver of the reports (the nearest active person), one event each; no change for a member with no clients; reactivation does not move them back.
+  - R01–R06 demotion to carer moves clients; promotions and other demotions do not; `moved` still counts members only.
+  - C01–C02 containment of an agency with clients still works.
+  - G01–G02 the replaced functions' grants are unchanged.

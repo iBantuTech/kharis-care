@@ -17,6 +17,7 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 - **Kept forever in v1.** No retention or deletion job.
 - **Source.** `app` means a signed-in person did it, and the actor is recorded. `operator` means the service role or SQL editor did it (no actor). `system` is reserved for later automatic jobs (no actor).
 - **Size.** `details` is a JSON object of at most 2,048 bytes.
+- **Erasure references.** The `request_ref` of `client.erased` is a reference code such as `ERASE-2027-001`, never a name. See [clients.md](clients.md).
 
 ## Who can see what
 
@@ -38,8 +39,13 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 | `member.role_changed` | app | member | `from_role`, `to_role`, `moved` (number) | `change_member_role` |
 | `member.owner_created` | operator | member | none | `private.create_owner` |
 | `agency.contained` | operator | agency (its id) | `members_deactivated` (number). Written only if the agency exists; an unknown id still returns 0 with no event (decided by the user on 2026-12-10). | `private.contain_agency` |
+| `client.added` | app | client | `responsible` (membership id), `status` | `add_client` |
+| `client.updated` | app | client | `fields` (array of changed column names, never values) | `update_client_details` |
+| `client.status_changed` | app | client | `from_status`, `to_status` | `set_client_status` |
+| `client.responsible_changed` | app | client | `from_responsible`, `to_responsible` (membership ids) | `change_client_responsible`; also `deactivate_member` and `change_member_role`, one per moved client |
+| `client.erased` | operator | client | `request_ref` (the written request's reference) | `private.erase_client` |
 
-The test `audit_wiring_test.sql` (K01) checks that every event has exactly the keys listed here. A new action needs a new row here and in that test.
+The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. A new action needs a new row here and in the matching test.
 
 ## Adding a new action
 
