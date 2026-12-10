@@ -439,11 +439,16 @@ select is(pg_temp.got('S01'), pg_temp.want('ok:done', jsonb_build_array(
   pg_temp.e('app', pg_temp.mid('b'), 'client.status_changed', pg_temp.cid('Bravo'),
     jsonb_build_object('from_status', 'active', 'to_status', 'on_hold')))),
   'S01 the responsible manager puts a client on hold; one event with from_status and to_status');
-select is((select string_agg(r.result || '/' || jsonb_array_length(r.events), ',' order by r.label)
+-- Each event's from_status is read from the stored row, so the chain shows
+-- that every status was really saved.
+select is((select string_agg(r.result || '/' || jsonb_array_length(r.events) || '/'
+                             || (r.events->0->'details'->>'from_status') || '>'
+                             || (r.events->0->'details'->>'to_status'), ',' order by r.label)
              from pg_temp.runs r where r.label ~ '^S02[a-e]$')
           || ' ' || (pg_temp.got('S02s')->>'result'),
-  'ok:done/1,ok:done/1,ok:done/1,ok:done/1,ok:done/1 active',
-  'S02 every other move works, discharged back to active and to on_hold included, one event each');
+  'ok:done/1/on_hold>discharged,ok:done/1/discharged>active,ok:done/1/active>discharged,'
+  || 'ok:done/1/discharged>on_hold,ok:done/1/on_hold>active active',
+  'S02 every other move works and is stored, discharged back to active and to on_hold included, one event each');
 select is(pg_temp.got('S03'), pg_temp.refused('This client already has that status'),
   'S03 setting the same status is refused');
 select is(pg_temp.got('S04'), pg_temp.refused('Unknown status'),

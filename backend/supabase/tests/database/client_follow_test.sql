@@ -261,8 +261,10 @@ begin
   perform pg_temp.act_as('D03', 'a', pg_temp.deact('c1'));
   perform pg_temp.act_as('D04', 'b', pg_temp.deact('b2'));
   perform pg_temp.act_as('D05', 'b', format('select ''done'' from public.reactivate_member(%L)', pg_temp.mid('b1')));
-  perform pg_temp.snap('D05s', format(
-    'select count(*)::text from public.clients c where c.responsible_member_id = %L', pg_temp.mid('b1')));
+  perform pg_temp.snap('D05s', format($q$
+    select (select m.status from public.memberships m where m.id = %L)
+        || '/' || (select count(*) from public.clients c where c.responsible_member_id = %L)::text$q$,
+    pg_temp.mid('b1'), pg_temp.mid('b1')));
 
   -- Role changes.
   perform pg_temp.act_as('R01', 'a', pg_temp.chg('b3', 'carer'));
@@ -326,17 +328,16 @@ select is(pg_temp.got('D04'), pg_temp.want('ok:0', jsonb_build_array(
   pg_temp.e(pg_temp.mid('b'), 'member.deactivated', 'member', pg_temp.mid('b2'),
     jsonb_build_object('reports_moved', 0)))),
   'D04 a member with no clients behaves exactly as before: one member event, no client events');
-select is(pg_temp.got('D05s')->>'result', '0',
-  'D05 reactivating a member does not move their clients back');
-select ok(pg_temp.got('D06')->>'result' = 'ok:5'
-          and (select count(*) from jsonb_array_elements(pg_temp.got('D06')->'events') x
-                where x->>'action' = 'client.responsible_changed'
-                  and x->'details' = jsonb_build_object('from_responsible', pg_temp.mid('b'),
-                                                        'to_responsible', pg_temp.mid('a'))) = 5
-          and pg_temp.got('D06')->'events' -> -1
-              = pg_temp.e(pg_temp.mid('a'), 'member.deactivated', 'member', pg_temp.mid('b'),
-                  jsonb_build_object('reports_moved', 5, 'receiver', pg_temp.mid('a'))),
-  'D06 deactivating a manager moves all five of their clients, own and inherited, then the member event');
+select is((pg_temp.got('D05')->>'result') || ' ' || (pg_temp.got('D05s')->>'result'), 'ok:done active/0',
+  'D05 reactivating a member works, and does not move their clients back');
+select is(pg_temp.got('D06'), pg_temp.want('ok:5',
+  pg_temp.moved(pg_temp.mid('a'),
+                array[pg_temp.cid('One'), pg_temp.cid('Two'), pg_temp.cid('Four'),
+                      pg_temp.cid('Five'), pg_temp.cid('Six')],
+                pg_temp.mid('b'), pg_temp.mid('a'))
+  || jsonb_build_array(pg_temp.e(pg_temp.mid('a'), 'member.deactivated', 'member', pg_temp.mid('b'),
+       jsonb_build_object('reports_moved', 5, 'receiver', pg_temp.mid('a'))))),
+  'D06 deactivating a manager moves all five of their clients, own and inherited, one event each, then the member event');
 select is(pg_temp.got('D07')->>'result', '0/5',
   'D07 the manager holds no clients afterwards; all five are with the owner');
 

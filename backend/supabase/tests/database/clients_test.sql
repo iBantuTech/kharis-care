@@ -3,7 +3,7 @@
 -- Rules: backend/docs/clients.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(49);
+select plan(50);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -176,7 +176,7 @@ select r.*
 set constraints all immediate;
 set constraints all deferred;
 
--- ===== P01-P10: protection =====
+-- ===== P01-P11: protection =====
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('a'),
     'insert into public.clients (display_name) values (''Nope'')') like '%permission denied%',
   'P01 a signed-in user (the owner) cannot insert a client directly');
@@ -209,6 +209,13 @@ select ok(not has_table_privilege('authenticated', 'public.clients', 'insert')
       and not has_any_column_privilege('authenticated', 'public.clients', 'update')
       and not has_any_column_privilege('anon', 'public.clients', 'select'),
   'P10 no insert, update or delete grant for signed-in users, nothing for anon');
+select ok(pg_temp.exec_as('service_role', null,
+    format('update public.clients set id = gen_random_uuid() where id = %L', pg_temp.u('kb1')))
+    like '%A client''s id cannot be changed%'
+      and pg_temp.try(format('update public.clients set id = gen_random_uuid() where id = %L',
+                             pg_temp.u('kb1')))
+          = 'error:A client''s id cannot be changed',
+  'P11 a client''s id cannot be changed, by the service role or in the SQL editor');
 
 -- ===== C01-C17: row checks =====
 select ok(pg_temp.try(pg_temp.ins('{"display_name": "   "}')) like '%clients_display_name_check%',

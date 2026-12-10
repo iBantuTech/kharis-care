@@ -18,7 +18,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210141436_change_member_role.sql` (M8): `change_member_role`. No new tables, columns or helpers.
 - `20261210152152_audit_events.sql` (M9): the audit table `audit_events`, its immutability triggers, `my_team_ids`, `record_audit`, the read policy and grants. Rules in [audit-events.md](audit-events.md).
 - `20261210153720_audit_wiring.sql` (M10): exact copies of `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, `create_owner` and `contain_agency`, each with one `record_audit` call added and nothing else changed. Grants kept.
-- `20261210192946_clients.sql` (M11): the `clients` table, its row checks and indexes, the commit-time responsible-person rule (a trigger on `clients` and one on `memberships`), the `updated_at` trigger, the read policy and grants. Rules in [clients.md](clients.md).
+- `20261210192946_clients.sql` (M11): the `clients` table, its row checks and indexes, the commit-time responsible-person rule (a trigger on `clients` and one on `memberships`), the `updated_at` trigger, the permanent-id trigger, the read policy and grants. Rules in [clients.md](clients.md).
 - `20261210194831_client_functions.sql` (M12): `assert_client_fields`, `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible` and the operator's `erase_client`.
 - `20261210200321_client_follow_responsible.sql` (M13): exact copies of `deactivate_member` and `change_member_role` (latest: M10), each with one variable and one block added that moves the member's clients to the receiver of their reports. Grants kept.
 
@@ -210,6 +210,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 ### Triggers
 
 - `clients_set_updated_at` (M11): stamps `updated_at`, reusing `set_updated_at` (M1).
+- `client_id_immutable()` with trigger `clients_id_immutable` (M11, added after review): a client's id can never be changed, on any path, the service role and the SQL editor included, because the audit history and erasure requests identify the client by it.
 - `check_client_responsible()` (M11): the commit-time rule, a client's responsible person is active and not a carer. Holds the member's row `FOR SHARE`.
   - `clients_responsible`: deferred constraint trigger on `clients`, when a client is added or its responsible person or agency changes. Not on detail or status edits.
   - `memberships_client_responsible`: deferred constraint trigger on `memberships`, when a status or role changes. A member deactivated on the operator path (no signed-in user) may keep their clients, so `contain_agency` still works (the user's decision, 2026-12-10); becoming a carer is refused on every path.
@@ -236,7 +237,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-504 tests in 13 files (Task 6).
+505 tests in 13 files (Task 6).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -278,8 +279,8 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - K01–K03 every event has exactly its catalogue keys, all eight actions occur, and no `details` contain a name.
   - G01–G04 the functions' grants are unchanged.
   - S01 a carer sees exactly their own event through the API.
-- `clients_test.sql` (49): Agency A (owner, admin, two manager branches with coordinators and carers, a deactivated coordinator), Agency X and a platform staff user; fixture clients inserted on the operator path.
-  - P01–P10 protection: no direct writes for signed-in users, nothing for `anon`, the service role can read but not delete or truncate, RLS on.
+- `clients_test.sql` (50): Agency A (owner, admin, two manager branches with coordinators and carers, a deactivated coordinator), Agency X and a platform staff user; fixture clients inserted on the operator path.
+  - P01–P11 protection: no direct writes for signed-in users, nothing for `anon`, the service role can read but not delete or truncate, RLS on, and nobody can change a client's id.
   - C01–C17 every row check, and a complete valid client.
   - R01–R09 the commit-time rule: carers and deactivated members refused as responsible, a responsible coordinator made a carer refused on every path, a signed-in deactivation refused, the operator-path deactivation allowed (and the client still editable).
   - U01 `updated_at` is set by the trigger.

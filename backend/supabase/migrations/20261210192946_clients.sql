@@ -14,6 +14,8 @@
 -- 2026-12-10); those may leave a client with a deactivated responsible person,
 -- the same way they may leave a member under a deactivated manager.
 --
+-- A client's id never changes, on any path (trigger clients_id_immutable).
+--
 -- The Supabase CLI does not wrap a migration in a transaction, so this file
 -- opens and commits its own: it applies all-or-nothing.
 begin;
@@ -84,6 +86,24 @@ create index clients_postcode_idx
 -- 3. updated_at, kept by the shared helper from migration 1.
 create trigger clients_set_updated_at before update on public.clients
   for each row execute function private.set_updated_at();
+
+-- 3b. The client id is permanent: the audit history and erasure requests
+--     identify a client by it. Refused on every path, the service role and
+--     the SQL editor included (added after review, approved by the user on
+--     2026-12-10).
+create function private.client_id_immutable()
+returns trigger language plpgsql set search_path = ''
+as $$
+begin
+  if new.id is distinct from old.id then
+    raise exception 'A client''s id cannot be changed';
+  end if;
+  return new;
+end $$;
+revoke all on function private.client_id_immutable() from public, anon, authenticated;
+
+create trigger clients_id_immutable before update of id on public.clients
+  for each row execute function private.client_id_immutable();
 
 -- 4. The commit-time rule. One trigger function for both tables:
 --    on clients it checks the changed client; on memberships it checks every
