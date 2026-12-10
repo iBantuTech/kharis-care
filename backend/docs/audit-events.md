@@ -1,0 +1,48 @@
+# Audit events: what is recorded, and who can see it
+
+Status: designed by the user and the planner on 2026-12-10 (Task 5). Do not change a rule here without the user's agreement. Later tasks add rows to the catalogue below.
+
+## Purpose
+
+A permanent, tamper-resistant record of who did what to whom, and when. Each event is written by the same function that makes the change, in the same transaction, so a change that fails or is refused leaves no event.
+
+The table is `public.audit_events` (migration 9). The functions that write to it were wired up in migration 10.
+
+## Rules
+
+- **Ids and codes only in `details`.** Never a name, never free text. An append-only log cannot forget personal data, so names are looked up from the live tables by id.
+- **No API writes.** Signed-in users may only read. Nobody can insert, update or delete through the API, the service role included (it may read). Rows are written only by `private.record_audit`, which no API role can call.
+- **Immutable on every path.** Update, delete and truncate all fail with "Audit events cannot be changed or deleted", for `postgres` and the privileged path too.
+- **Refused or failed attempts are not recorded.** They roll back with the failed call.
+- **Kept forever in v1.** No retention or deletion job.
+- **Source.** `app` means a signed-in person did it, and the actor is recorded. `operator` means the service role or SQL editor did it (no actor). `system` is reserved for later automatic jobs (no actor).
+- **Size.** `details` is a JSON object of at most 2,048 bytes.
+
+## Who can see what
+
+- The caller must be an active member of the agency. Other agencies, platform staff, deactivated members and `anon` see nothing.
+- You see events whose actor is you or anyone beneath you in the staff tree (`private.my_team_ids()`, built on `private.subtree`). The owner therefore sees every `app` event of the agency.
+- Events with no actor (`operator`, `system`) are visible to admins only.
+- Visibility follows the tree as it is now, not as it was when the event happened. If a member moves to another branch, their past events move with them: the new branch sees them, the old one no longer does. Deactivated members beneath you stay visible.
+- Operators read the full log with the service role or the SQL editor.
+
+## Action catalogue
+
+| Action | Source | Subject | `details` keys (ids and codes only) | Written by |
+|---|---|---|---|---|
+| `member.added` | app | member (the new one) | `role`, `managed_by` | `add_member` |
+| `member.renamed` | app | member | `by_self` (true or false) | `rename_member` |
+| `member.deactivated` | app | member | `reports_moved` (number); `receiver` (membership id), present only when at least one report moved | `deactivate_member` |
+| `member.reactivated` | app | member | `manager` (membership id) | `reactivate_member` |
+| `member.reassigned` | app | member | `from_manager`, `to_manager` (membership ids) | `reassign_member` |
+| `member.role_changed` | app | member | `from_role`, `to_role`, `moved` (number) | `change_member_role` |
+| `member.owner_created` | operator | member | none | `private.create_owner` |
+| `agency.contained` | operator | agency (its id) | `members_deactivated` (number). Written only if the agency exists; an unknown id still returns 0 with no event (decided by the user on 2026-12-10). | `private.contain_agency` |
+
+The test `audit_wiring_test.sql` (K01) checks that every event has exactly the keys listed here. A new action needs a new row here and in that test.
+
+## Adding a new action
+
+1. Add a row to the catalogue above, with ids and codes only.
+2. Call `private.record_audit(agency, source, actor, action, subject_type, subject_id, details)` inside the function that makes the change, after the change.
+3. Add a wiring test and a row to the K01 list.

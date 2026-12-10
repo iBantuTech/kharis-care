@@ -69,7 +69,7 @@ The new member is managed by the actor, gets priority actor + 1 (NULL for a care
 ## Visibility
 
 - Staff directory (names, roles, status) stays agency-wide for coordinator and above; a carer sees only their own row. This is the existing `memberships_read` policy. Do not narrow it: cover for a sick carer and the "nobody forgotten" dashboard need the whole agency.
-- The TREE decides who can change whom and who sees the audit and activity views. `public.my_team()` returns the caller and everyone beneath them (siblings and other branches are invisible). Later audit views build on it.
+- The TREE decides who can change whom and who sees the audit and activity views. `public.my_team()` returns the caller and everyone beneath them (siblings and other branches are invisible). The audit log uses the same tree: you see events by yourself and anyone beneath you (`private.my_team_ids()`), and events with no actor only if you are an admin. Details in [audit-events.md](audit-events.md).
 
 ## Operator and fencing
 
