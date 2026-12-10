@@ -87,10 +87,15 @@ begin
     raise exception 'This member is deactivated; reactivate them first';
   end if;
 
-  -- 6. The new manager must be in the actor's agency. Checked before any
-  --    lock, so no row of another agency is ever locked; same generic error.
-  if not exists (select 1 from public.memberships m
-                  where m.id = p_new_manager_id and m.agency_id = v_actor.agency_id) then
+  -- 6. The new manager must be in the actor's agency: a locking read with the
+  --    agency filter. If the row is being edited, Postgres waits and re-checks
+  --    the agency on the new version; once held, it cannot change agency, and
+  --    its managers are in the same agency (S1). So lock_chain below never
+  --    locks a row of another agency. Same generic error.
+  perform 1 from public.memberships m
+   where m.id = p_new_manager_id and m.agency_id = v_actor.agency_id
+   for share;
+  if not found then
     raise exception 'You cannot change this member';
   end if;
   if p_new_manager_id = v_member.id then
