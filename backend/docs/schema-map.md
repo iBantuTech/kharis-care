@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes).
 
 ## 1. Migrations
 
@@ -15,6 +15,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210094331_deactivate_reactivate.sql` (M5): `deactivate_member` and `reactivate_member`.
 - `20261210121657_locked_chain.sql` (M6): the locked upward walk (`lock_chain`) and `move_reports_to`. It replaces rename, deactivate and reactivate so their authority decisions come from locked rows, with no change in behaviour.
 - `20261210123203_reassign_member.sql` (M7): `reassign_member`.
+- `20261210141436_change_member_role.sql` (M8): `change_member_role`. No new tables, columns or helpers.
 
 ## 2. Tenancy (who belongs where)
 
@@ -85,11 +86,11 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `role_can_add(actor, new)` (M2): the "who can add" table (same answer as `role_can_manage`).
 - `subtree(root)` (M2): a member and everyone beneath them, with depth and a name path. Counts through deactivated people; capped at 50 levels and guarded against cycles. The downward walker: reuse it. Since M6 it is no longer used for authority decisions, only for listing a team and counting depth.
 - `assert_read_committed()` (M4): refuses anything but READ COMMITTED, with the structure check's message. Every member-change function calls it first, because their fresh re-read of the actor only works under READ COMMITTED.
-- `place_under(member, manager)` (M4): first sets the member's manager, then recomputes the priorities of the member and everyone beneath them in a second update (manager + 1 + depth; carers NULL). Both run in the calling function's transaction. No permission checks: callers do them. Used by `reassign_member` (M7); promote and demote (Task 4) will reuse it.
+- `place_under(member, manager)` (M4): first sets the member's manager, then recomputes the priorities of the member and everyone beneath them in a second update (manager + 1 + depth; carers NULL). Both run in the calling function's transaction. No permission checks: callers do them. Used by `reassign_member` (M7) and `change_member_role` (M8); `deactivate_member` uses it through `move_reports_to`.
 - `nearest_active_ancestor(member)` (M4): walks up from a member's manager to the first active person (at most 50 steps), holds that row `FOR SHARE` and returns it; raises if there is none. (No longer called since M6; kept unchanged.)
 - `move_reports_up(member)` (M4): moves every direct report of a member, whatever their status, to the nearest active person above that member (normally their own manager), through `place_under`, and returns how many moved. Refuses the owner. (No longer called since M6; kept unchanged.)
 - `lock_chain(member)` (M6): walks up from a member to the owner, locking each row `FOR SHARE` before reading it. Returns depth, id, role, status, priority and manager, from the member (depth 0) to the owner. An unknown id gives no rows; a loop, or no owner within 50 steps, raises "The staff tree above this member is broken". The only source for authority decisions in member changes.
-- `move_reports_to(member, receiver)` (M6): moves every direct report of a member, whatever their status, to a receiver the caller chose from its locked chain, through `place_under`. Locks the reports in id order and returns how many moved. No permission checks.
+- `move_reports_to(member, receiver)` (M6): moves every direct report of a member, whatever their status, to a receiver the caller chose from its locked chain, through `place_under`. Locks the reports in id order and returns how many moved. No permission checks. Used by `deactivate_member`. `change_member_role` does not use it, because a demotion moves only some reports; it runs its own short filtered loop over direct reports and calls `place_under` for each (the user's choice, Task 4).
 
 ### Structure check (applies to every path, the privileged one included)
 
@@ -106,7 +107,8 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `public.deactivate_member(member)` (M5, replaced in M6: authority from the locked chain): active staff strictly above the member deactivate them. Their whole team moves up first, to the nearest active person above them (normally their manager), so none of the moved reports is left under a deactivated manager. The deactivated member keeps their own manager for history; after a privileged change, that manager may already be deactivated. Returns how many reports moved. Nobody can deactivate themselves or the owner.
 - `public.reactivate_member(member)` (M5, replaced in M6: authority from the locked chain): active staff strictly above a deactivated member make them active again, under the nearest active person above them. Refuses anything that would go below level 50 (a safety net). Old reports are not moved back.
 - `public.reassign_member(member, new manager)` (M7): active staff strictly above a member move them under a new manager who is the actor or below them, active, and outside the member's team. S4 applies, and for admin under admin the new manager's priority number must also be lower. The member's reports move with them and priorities are recomputed; the 50-level limit applies. Full rules and messages are in staff-hierarchy.md.
-- All four member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked. Each has a `TODO(audit)` where Task 5 will record the change.
+- `public.change_member_role(member, new role)` (M8): active admins and managers strictly above a member promote or demote them. The new role must be one the actor may add, and the actor must outrank the current role; coordinators get "Coordinators cannot change roles". A promoted member stays if their manager can manage the new role, otherwise they move to the nearest active person above who can. A demoted member stays, and their direct reports the new role cannot manage move to the nearest active person above the member. Returns how many members changed manager. Full rules and messages are in staff-hierarchy.md.
+- All five member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked. Each has a `TODO(audit)` where Task 5 will record the change.
 
 ### Removed in M2 (so nobody looks for them)
 
@@ -116,7 +118,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 ## 4. Fencing and containment
 
 - **The agency lock**: `pg_advisory_xact_lock(hashtextextended(agency_id::text, 0))`. Every write by a signed-in user takes it before any row lock, so writes in one agency and operator containment queue in the same order and cannot deadlock. Only active non-carer staff take it, so a carer or deactivated member cannot stall an agency.
-- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. The one exception is a carer renaming themselves: no lock, a single update that only matches while they are still active.
+- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. The one exception is a carer renaming themselves: no lock, a single update that only matches while they are still active.
 - **The locked chain** (M6): every member change takes its authority decisions from `lock_chain`, so an operator's hand edit to a row in the chain either finishes first and is seen, or waits. Reassign locks the member's chain, then the new manager's. The new manager is locked with the agency filter before their chain is walked, so no row of another agency is ever locked.
 - `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
 - `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
@@ -128,6 +130,8 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 ## 5. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
+
+293 tests in 8 files (Task 4).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -152,4 +156,10 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
 - `reassign_test.sql` (46): Agency A as in the brief (A > B, C; C > D; B > C1, C2; carers), plus an admin branch, a second agency and a 48-level chain.
   - H01–H25 every refusal and its message, anon, the 50-level refusal, and that refused moves change nothing.
   - G01–G21 the user's example (D to B, then to A), carer moves, an invited carer, admin under admin, priority recompute, the exact level-50 boundary, structure checks after each batch, and no deactivated managers.
+- `role_change_test.sql` (53): Agency A as in the brief (A > B, C, E, G, P1; B > C1, C2, C3; C > D; P1 > P2, M, M2; carers), with invited and deactivated members, a second agency, and two planted shapes (a carer at level 51, a manager under a manager) for the safety nets.
+  - R01–R19 every refusal and its message, anon, the 50-level and "outrank" safety nets, and that refused changes change nothing.
+  - D01–D15 demotions: to carer (all reports move, deactivated ones too), manager to coordinator (coordinators move, carers stay), admin to manager (admins and managers move), a manager with no reports, plus an admin promoting a manager to admin.
+  - P01–P18 promotions: a carer moves to the nearest person who can manage them (not the owner), stays when their manager can manage the new role, an invited carer, coordinator to manager, manager to admin. A structure check after every change.
+  - F01 no member has a deactivated manager.
 - `member_changes_isolation_test.sql` (4): the four member-change functions refuse REPEATABLE READ.
+- `role_change_isolation_test.sql` (1): `change_member_role` refuses REPEATABLE READ. A new file because the existing isolation files are not edited.
