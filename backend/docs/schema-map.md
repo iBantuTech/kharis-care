@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring).
 
 ## 1. Migrations
 
@@ -16,6 +16,8 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210121657_locked_chain.sql` (M6): the locked upward walk (`lock_chain`) and `move_reports_to`. It replaces rename, deactivate and reactivate so their authority decisions come from locked rows, with no change in behaviour.
 - `20261210123203_reassign_member.sql` (M7): `reassign_member`.
 - `20261210141436_change_member_role.sql` (M8): `change_member_role`. No new tables, columns or helpers.
+- `20261210152152_audit_events.sql` (M9): the audit table `audit_events`, its immutability triggers, `my_team_ids`, `record_audit`, the read policy and grants. Rules in [audit-events.md](audit-events.md).
+- `20261210153720_audit_wiring.sql` (M10): exact copies of `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, `create_owner` and `contain_agency`, each with one `record_audit` call added and nothing else changed. Grants kept.
 
 ## 2. Tenancy (who belongs where)
 
@@ -108,7 +110,8 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `public.reactivate_member(member)` (M5, replaced in M6: authority from the locked chain): active staff strictly above a deactivated member make them active again, under the nearest active person above them. Refuses anything that would go below level 50 (a safety net). Old reports are not moved back.
 - `public.reassign_member(member, new manager)` (M7): active staff strictly above a member move them under a new manager who is the actor or below them, active, and outside the member's team. S4 applies, and for admin under admin the new manager's priority number must also be lower. The member's reports move with them and priorities are recomputed; the 50-level limit applies. Full rules and messages are in staff-hierarchy.md.
 - `public.change_member_role(member, new role)` (M8): active admins and managers strictly above a member promote or demote them. The new role must be one the actor may add, and the actor must outrank the current role; coordinators get "Coordinators cannot change roles". A promoted member stays if their manager can manage the new role, otherwise they move to the nearest active person above who can. A demoted member stays, and their direct reports the new role cannot manage move to the nearest active person above the member. Returns how many members changed manager. Full rules and messages are in staff-hierarchy.md.
-- All five member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked. Each has a `TODO(audit)` where Task 5 will record the change.
+- All five member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked.
+- Since M10, `add_member`, `create_owner` and every member change write one audit event in the same transaction (section 5). The `TODO(audit)` comments left in M4 and M5 belong to function versions replaced in M6; those files are merged, so the stale comments stay.
 
 ### Removed in M2 (so nobody looks for them)
 
@@ -123,15 +126,56 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
 - `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
 - `private.lock_agency_on_membership_insert()` (M1): takes the agency lock on every membership insert, so containment either sees a new member or runs first.
-- `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only.
+- `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only. Since M10 it records `agency.contained` (operator), only when the agency exists; an unknown id still returns 0.
 - **READ COMMITTED is enforced in three places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), and the member-change functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data). All raise a clear error.
 - **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply. Hand edits to the staff tree must take the agency lock first (see above), so they queue behind member changes instead of racing them. Since M6, the locked chain also fences such edits in code.
 
-## 5. Tests
+## 5. Audit events (who did what to whom)
+
+Rules, visibility and the action catalogue are in [audit-events.md](audit-events.md).
+
+### Table
+
+- `public.audit_events` (M9): append-only record of every change, written in the same transaction as the change.
+  - `id` (bigint identity, primary key): the exact order of events; events in one transaction share a time.
+  - `agency_id`: the tenant wall. Every read filters on it. An agency with events cannot be deleted.
+  - `occurred_at`: when.
+  - `source` (`app`, `operator`, `system`): separates what a person did in the app from what an operator did. `system` is reserved.
+  - `actor_membership_id`: who did it; null for operator and system.
+  - `action`: a short code such as `member.deactivated`.
+  - `subject_type`, `subject_id`: what kind of thing it was done to (`member`, `agency`; `client` later), and which one. No foreign key on `subject_id`, because it can point at different tables.
+  - `details`: extra facts as ids and codes only, never names.
+
+### Row rules
+
+- `audit_events_actor_same_agency_fkey`: the actor is a membership of the same agency (composite foreign key; a null actor is allowed).
+- `audit_events_source_check`: one of the three sources.
+- `audit_events_actor_matches_source_check`: an `app` event names its actor; operator and system events never do.
+- `audit_events_action_check`, `audit_events_subject_type_check`: lower-case codes (`word.word`, `word`).
+- `audit_events_details_object_check`, `audit_events_details_size_check`: `details` is a JSON object of at most 2,048 bytes.
+
+### Indexes
+
+- `audit_events_feed_idx` (agency, newest first): the agency's activity feed.
+- `audit_events_actor_idx` (agency, actor, newest first): what one person did; also serves the actor foreign key.
+- `audit_events_subject_idx` (agency, subject type, subject id): the history of one member or agency.
+
+### Protection
+
+- `audit_events_immutable()` with triggers `audit_events_no_update_delete` (row) and `audit_events_no_truncate` (statement): any update, delete or truncate fails with "Audit events cannot be changed or deleted", on every path, `postgres` included.
+- Grants: `authenticated` may only select. `anon` has nothing. `service_role` may select but not insert, update, delete or truncate (the user's decision, 2026-12-10).
+- `audit_events_read` (policy): an active member of the agency sees events whose actor is them or anyone beneath them; events with no actor only if they are an admin. Platform staff, `anon`, other agencies and deactivated callers see nothing.
+
+### Helpers (schema `private`)
+
+- `my_team_ids()` (M9): the caller's membership id and everyone beneath them, built on `subtree`. An inactive caller gets none. Callable by `authenticated` so the policy can use it.
+- `record_audit(agency, source, actor, action, subject type, subject id, details)` (M9): the only writer, one insert. Called from inside the functions that make a change. No API role can call it.
+
+## 6. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-293 tests in 8 files (Task 4).
+355 tests in 10 files (Task 5).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -163,3 +207,13 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - F01 no member has a deactivated manager.
 - `member_changes_isolation_test.sql` (4): the four member-change functions refuse REPEATABLE READ.
 - `role_change_isolation_test.sql` (1): `change_member_role` refuses REPEATABLE READ. A new file because the existing isolation files are not edited.
+- `audit_events_test.sql` (35): Agency A (owner, an admin, two manager branches, coordinators, carers, a deactivated coordinator), Agency X and a platform staff user, with planted `test.planted` events so later wiring does not change the results.
+  - P01–P14 no API writes, `anon` and the service role cannot call `record_audit`, the service role can read but not insert, update, delete and truncate refused for `postgres`, RLS on.
+  - C01–C09 every row rule: bad codes, source and actor mismatches, non-object and oversized `details`, an actor from another agency.
+  - V01–V12 who sees what: owner, admin, each manager's branch, coordinators, carer, deactivated caller, another agency, platform staff, and `my_team_ids`.
+- `audit_wiring_test.sql` (27): Agency A and Agency Y (created and contained by an operator).
+  - W01–W13 each function writes exactly one event with the catalogue's details and an unchanged return value; containment of an unknown agency writes none.
+  - F01–F06 refused calls (not allowed, generic error, stale actor, refused after the locks) write no event.
+  - K01–K03 every event has exactly its catalogue keys, all eight actions occur, and no `details` contain a name.
+  - G01–G04 the functions' grants are unchanged.
+  - S01 a carer sees exactly their own event through the API.
