@@ -86,7 +86,13 @@ Signed-in users change profiles only through two functions. Nobody can insert, u
 - The service role keeps select, insert and update for operator repairs, but cannot delete or truncate (the same pattern as `clients`).
 - The member never changes: `staff_profiles_membership_id_immutable` refuses it on every path, the service role and the SQL editor included ("A staff profile's member cannot be changed").
 - The check rules on phone and hours stay as the safety net under the functions' own messages.
-- **Operators editing profiles by hand** (a repair in the SQL editor) take the agency lock first, in the same transaction: `select pg_advisory_xact_lock(hashtextextended('<agency uuid>'::uuid::text, 0));`. Hand edits write no audit event.
+- **Operators editing profiles by hand** (a repair in the SQL editor) do it in one transaction, in this order:
+  1. Take the agency lock: `select pg_advisory_xact_lock(hashtextextended('<agency uuid>'::uuid::text, 0));`
+  2. Lock and read the profile: `select * from public.staff_profiles where membership_id = '<membership id>' for update;`. Decide the repair from **this** read, never from an earlier one. A carer changing their own phone does not take the agency lock, but does lock this row, so they wait until you commit.
+  3. If there is no row and one is needed: `insert into public.staff_profiles (membership_id, agency_id) values ('<membership id>', '<agency uuid>') on conflict (membership_id) do nothing;`, then repeat step 2. Someone may have created the row at the same moment.
+  4. Make the change, then `commit;`.
+
+  Hand edits write no audit event (the same as other operator repairs).
 
 ## Personal data and erasure
 
