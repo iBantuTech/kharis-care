@@ -99,7 +99,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `public.add_member(user, role, name)` (M2, replaced in M3): the only way a signed-in user adds someone. The new member lands under the actor, priority actor + 1 (carers null), active. Needs a real name (M3) and refuses to go below level 50 (M3). Follows the fencing pattern (section 4).
 - `public.my_team()` (M2): the caller and everyone beneath them, with depth and path. Siblings and other branches are invisible. An inactive caller gets nothing.
 - `public.rename_member(member, name)` (M4): an ancestor renames a member of any status, or an active member renames themselves. A name is required. A carer renaming themselves takes no lock (one guarded update).
-- `public.deactivate_member(member)` (M5): active staff strictly above the member deactivate them. Their whole team moves up first, to the nearest active person above them (normally their manager), so no member is left under a deactivated manager. Returns how many reports moved. Nobody can deactivate themselves or the owner.
+- `public.deactivate_member(member)` (M5): active staff strictly above the member deactivate them. Their whole team moves up first, to the nearest active person above them (normally their manager), so none of the moved reports is left under a deactivated manager. The deactivated member keeps their own manager for history; after a privileged change, that manager may already be deactivated. Returns how many reports moved. Nobody can deactivate themselves or the owner.
 - `public.reactivate_member(member)` (M5): active staff strictly above a deactivated member make them active again, under the nearest active person above them. Refuses anything that would go below level 50 (a safety net). Old reports are not moved back.
 - All three member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked. Each has a `TODO(audit)` where Task 4 will record the change.
 
@@ -117,7 +117,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `private.lock_agency_on_membership_insert()` (M1): takes the agency lock on every membership insert, so containment either sees a new member or runs first.
 - `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only.
 - **READ COMMITTED is enforced in three places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), and the member-change functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data). All raise a clear error.
-- **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply.
+- **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply. Hand edits to the staff tree must take the agency lock first (see above), so they queue behind member changes instead of racing them.
 
 ## 5. Tests
 

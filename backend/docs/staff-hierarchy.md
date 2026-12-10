@@ -58,6 +58,7 @@ The new member is managed by the actor, gets priority actor + 1 (NULL for a care
 ## Operator and fencing
 
 - The privileged path (service role, SQL editor, migrations) can repair anything, but S1 to S7 still apply to it.
+- An operator editing the staff tree by hand (managed_by, role, status or priority) takes the agency lock first, in the same transaction: `select pg_advisory_xact_lock(hashtextextended('<agency uuid>', 0));`. Member changes hold that lock while they check who may act and choose who receives a team, so a repair then waits for them instead of changing the chain mid-way. Nothing enforces this yet; Task 3 is to lock the chain in code.
 - `private.create_owner(agency_id, user_id, full_name)` creates an agency's owner. It is for operators and tests only (granted to `service_role`, not to `authenticated`).
 - Everything a signed-in user changes goes through a function that takes the agency lock first (only active staff take it), then re-reads the actor fresh. See `CLAUDE.md`.
 - `private.contain_agency` still deactivates everyone, including the owner, and still requires READ COMMITTED.
