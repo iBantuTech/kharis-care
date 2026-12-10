@@ -230,14 +230,14 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 - `public.update_client_details(client, ...)` (M12): the responsible person or anyone above them replaces the nine detail fields. Blank optional fields are saved as empty; a call that changes nothing writes no event. Records `client.updated` with the changed column names.
 - `public.set_client_status(client, status)` (M12): same authority; any move between the three statuses. Records `client.status_changed`.
 - `public.change_client_responsible(client, new person)` (M12): the current and the new responsible person must both be in the caller's branch; the new one active and not a carer. Records `client.responsible_changed`.
-- `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator).
+- `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator). Refuses an id that was already erased (added after review), so a reused id cannot be erased by a retry.
 - Unknown clients, other agencies' clients and clients outside the caller's branch all get "You cannot change this client".
 
 ## 7. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-505 tests in 13 files (Task 6).
+506 tests in 13 files (Task 6).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -285,13 +285,13 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - R01–R09 the commit-time rule: carers and deactivated members refused as responsible, a responsible coordinator made a carer refused on every path, a signed-in deactivation refused, the operator-path deactivation allowed (and the client still editable).
   - U01 `updated_at` is set by the trigger.
   - V01–V12 who sees what: owner, admin, managers and coordinators see all of the agency's clients; carers, deactivated members, other agencies, `anon` and platform staff do not.
-- `client_functions_test.sql` (81): Agency A as above plus a second deactivated coordinator, Agency X, and a login with no membership. Each call's result and events are stored, then checked.
+- `client_functions_test.sql` (82): Agency A as above plus a second deactivated coordinator, Agency X, and a login with no membership. Each call's result and events are stored, then checked.
   - A01–A18 `add_client`: who may add, the branch, inactive and carer refusals, plain field messages, blank optional fields saved as empty.
   - U01–U15 `update_client_details`: only changed columns listed, no event and no row change when nothing changed (resent coordinates included), the generic error.
   - S01–S07 `set_client_status`: every move, discharged back to active included; same and unknown statuses refused.
   - R01–R13 `change_client_responsible`: the both-sides branch rule and its refusals; authority follows the new responsible person.
   - F01–F05 stale (deactivated) callers and a login with no membership.
-  - E01–E13 `erase_client`: service role only, every refusal, the operator event with only `request_ref`, the row gone, no audit row holding the client's name, address or date of birth, other clients untouched.
+  - E01–E14 `erase_client`: service role only, every refusal, the operator event with only `request_ref`, the row gone, no audit row holding the client's name, address or date of birth, other clients untouched, and an erased id never erased again.
   - K01–K04 every client event has exactly its catalogue keys; all five actions occur; no names or addresses in details.
   - G01–G05 the grants.
 - `client_follow_test.sql` (19): Agency A with clients on several coordinators and managers (one manager deactivated on the operator path), and Agency Y.

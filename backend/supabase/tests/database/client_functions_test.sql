@@ -5,7 +5,7 @@
 -- Rules: backend/docs/clients.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(81);
+select plan(82);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -339,8 +339,22 @@ begin
   perform pg_temp.act('E08', 'service_role', null, pg_temp.eraseq(pg_temp.cid('Delta'), 'ERASE 2027 001'));
   perform pg_temp.snap('E09id', format('select %L::text', pg_temp.cid('Delta')));
   perform pg_temp.act('E09', 'service_role', null, pg_temp.eraseq(pg_temp.cid('Delta'), 'ERASE-2027-001'));
+  perform pg_temp.snap('E10s', format('select count(*)::text from public.clients c where c.id = %L',
+    (select r.result from pg_temp.runs r where r.label = 'E09id')));
   perform pg_temp.act('E13', 'service_role', null,
     pg_temp.eraseq((select r.result::uuid from pg_temp.runs r where r.label = 'E09id'), 'ERASE-2027-002'));
+
+  -- An operator inserts a client by hand with the erased id (discharged);
+  -- a delayed retry of the original erasure must not erase it.
+  insert into public.clients (id, agency_id, display_name, date_of_birth, address_line1,
+                              town, postcode, status, responsible_member_id)
+  values ((select r.result::uuid from pg_temp.runs r where r.label = 'E09id'),
+          pg_temp.u('agencyA'), 'Echo Testclient', '1950-05-05', '9 Test Lane',
+          'Testville', 'ZZ9 9ZZ', 'discharged', pg_temp.mid('b'));
+  perform pg_temp.act('E14', 'service_role', null,
+    pg_temp.eraseq((select r.result::uuid from pg_temp.runs r where r.label = 'E09id'), 'ERASE-2027-001'));
+  perform pg_temp.snap('E14s', format('select count(*)::text from public.clients c where c.id = %L',
+    (select r.result from pg_temp.runs r where r.label = 'E09id')));
 end $$;
 
 -- ===== A01-A18: add_client =====
@@ -511,7 +525,7 @@ select is(pg_temp.got('F04'), pg_temp.refused('Your access changed while this re
 select is(pg_temp.got('F05'), pg_temp.refused('You are not a member of an agency'),
   'F05 a login with no membership cannot add a client');
 
--- ===== E01-E13: erasure =====
+-- ===== E01-E14: erasure =====
 select ok(pg_temp.got('E01')->>'result' like 'error:permission denied%'
           and pg_temp.got('E01')->'events' = '[]'::jsonb,
   'E01 a signed-in user (the owner) cannot run erase_client');
@@ -534,8 +548,7 @@ select is(pg_temp.got('E09'), pg_temp.want('ok:done', jsonb_build_array(
   pg_temp.e('operator', null, 'client.erased', (pg_temp.got('E09id')->>'result')::uuid,
     jsonb_build_object('request_ref', 'ERASE-2027-001')))),
   'E09 the service role erases a discharged client; one client.erased event, operator, request_ref only');
-select is((select count(*)::int from public.clients c
-            where c.id = (pg_temp.got('E09id')->>'result')::uuid), 0,
+select is(pg_temp.got('E10s')->>'result', '0',
   'E10 the client row is gone');
 select is((select count(*)::int from public.audit_events e
             where e::text ilike any (array['%Delta Testclient%', '%4 Ember Lane%',
@@ -548,6 +561,10 @@ select is((select string_agg(c.display_name, ',' order by c.display_name) from p
   'E12 the other clients of the agency and the other agency''s client are untouched');
 select is(pg_temp.got('E13'), pg_temp.refused('No client exists with that id'),
   'E13 erasing the same client again is refused');
+select is(pg_temp.got('E14')->>'result' || ' ' || (pg_temp.got('E14')->'events')::text
+          || ' ' || (pg_temp.got('E14s')->>'result'),
+  'error:This client id was already erased; it cannot be erased again [] 1',
+  'E14 a client inserted by hand with an erased id cannot be erased by a retry; no event, the row stays');
 
 -- ===== K01-K04: the catalogue (every client event of this file's agencies) =====
 select is((

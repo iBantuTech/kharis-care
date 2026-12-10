@@ -513,6 +513,16 @@ begin
   if not found then
     raise exception 'No client exists with that id';
   end if;
+  -- An id that was erased before is never erased again: a client inserted by
+  -- hand with a reused id cannot be erased by a delayed retry (added after
+  -- review, approved by the user on 2026-12-10). Searches every agency, so it
+  -- cannot use an index; acceptable for a rare operator tool.
+  if exists (select 1 from public.audit_events e
+              where e.subject_type = 'client'
+                and e.subject_id = v_client.id
+                and e.action = 'client.erased') then
+    raise exception 'This client id was already erased; it cannot be erased again';
+  end if;
   if v_client.status <> 'discharged' then
     raise exception 'Only a discharged client can be erased';
   end if;

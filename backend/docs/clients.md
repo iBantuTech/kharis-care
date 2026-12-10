@@ -107,6 +107,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 ### Rules
 
 - **Never put a name in the reference.** It is kept forever in the audit log.
+- **An erased id is never erased again.** The function refuses any id that already has a `client.erased` event, in any agency, so a delayed retry cannot erase a different record. Operators never insert a client with a chosen id; new clients always get a fresh one.
 - The function takes the agency lock, re-reads the client, deletes everything that points at it, then the client, and writes `client.erased` (source `operator`, no actor, `details = {"request_ref": ...}`).
 - Today nothing points at a client. **Every later task that adds a table with a `client_id` must add it to `erase_client`**, at the `-- ERASE: add every table with a client_id here` marker, children before parents.
 - The audit log keeps the client id and the reference and nothing else. It never held personal data, so nothing in it needs erasing.
@@ -127,5 +128,5 @@ Medical details, key-safe codes, NHS number, next of kin, care plans, family acc
 ## Tests
 
 - `clients_test.sql` (50): the table's protection (the permanent id included), row checks, the commit-time rule, and who sees what.
-- `client_functions_test.sql` (81): the four functions and erasure, their refusals, events and grants.
+- `client_functions_test.sql` (82): the four functions and erasure, their refusals, events and grants.
 - `client_follow_test.sql` (19): clients follow their responsible person, the safety net, containment, and the unchanged grants of the two replaced functions.
