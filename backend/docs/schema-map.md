@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions).
 
 ## 1. Migrations
 
@@ -21,6 +21,8 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210192946_clients.sql` (M11): the `clients` table, its row checks and indexes, the commit-time responsible-person rule (a trigger on `clients` and one on `memberships`), the `updated_at` trigger, the permanent-id trigger, the read policy and grants. Rules in [clients.md](clients.md).
 - `20261210194831_client_functions.sql` (M12): `assert_client_fields`, `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible` and the operator's `erase_client`.
 - `20261210200321_client_follow_responsible.sql` (M13): exact copies of `deactivate_member` and `change_member_role` (latest: M10), each with one variable and one block added that moves the member's clients to the receiver of their reports. Grants kept.
+- `20261210221115_staff_profiles.sql` (M14): the `staff_profiles` table, its row checks and index, the `updated_at` trigger, the permanent-member trigger, the read policy and grants. Rules in [staff-profiles.md](staff-profiles.md).
+- `20261210222113_staff_profile_functions.sql` (M15): `update_staff_phone` and `update_staff_hours`. No existing function changed.
 
 ## 2. Tenancy (who belongs where)
 
@@ -125,13 +127,13 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 ## 4. Fencing and containment
 
 - **The agency lock**: `pg_advisory_xact_lock(hashtextextended(agency_id::text, 0))`. Every write by a signed-in user takes it before any row lock, so writes in one agency and operator containment queue in the same order and cannot deadlock. Only active non-carer staff take it, so a carer or deactivated member cannot stall an agency.
-- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, and since M12 `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible`, which lock the client `FOR UPDATE` instead of a member): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. The one exception is a carer renaming themselves: no lock, a single update that only matches while they are still active.
+- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, and since M12 `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible`, which lock the client `FOR UPDATE` instead of a member, and since M15 `update_staff_phone` and `update_staff_hours`, which hold the member `FOR SHARE` and lock the profile row `FOR UPDATE`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. Two exceptions, both carers acting on themselves: a carer renaming themselves (no lock, a single update that only matches while they are still active), and since M15 a carer setting their own phone (no agency lock; their own membership row is held `FOR SHARE` only while they are still active, then the profile is written).
 - **The locked chain** (M6): every member change takes its authority decisions from `lock_chain`, so an operator's hand edit to a row in the chain either finishes first and is seen, or waits. Reassign locks the member's chain, then the new manager's. The new manager is locked with the agency filter before their chain is walked, so no row of another agency is ever locked.
 - `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
 - `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
 - `private.lock_agency_on_membership_insert()` (M1): takes the agency lock on every membership insert, so containment either sees a new member or runs first.
 - `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only. Since M10 it records `agency.contained` (operator), only when the agency exists; an unknown id still returns 0.
-- **READ COMMITTED is enforced in four places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), the member-change and client functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data), and `erase_client` (M12; it re-reads the client after taking the agency lock). All raise a clear error.
+- **READ COMMITTED is enforced in four places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), the member-change, client and (M15) staff profile functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data), and `erase_client` (M12; it re-reads the client after taking the agency lock). All raise a clear error.
 - **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply. Hand edits to the staff tree must take the agency lock first (see above), so they queue behind member changes instead of racing them. Since M6, the locked chain also fences such edits in code.
 
 ## 5. Audit events (who did what to whom)
@@ -147,7 +149,7 @@ Rules, visibility and the action catalogue are in [audit-events.md](audit-events
   - `source` (`app`, `operator`, `system`): separates what a person did in the app from what an operator did. `system` is reserved.
   - `actor_membership_id`: who did it; null for operator and system.
   - `action`: a short code such as `member.deactivated`.
-  - `subject_type`, `subject_id`: what kind of thing it was done to (`member`, `agency`, and since M12 `client`), and which one. No foreign key on `subject_id`, because it can point at different tables.
+  - `subject_type`, `subject_id`: what kind of thing it was done to (`member`, `agency`, since M12 `client`, and since M15 `staff_profile`), and which one. No foreign key on `subject_id`, because it can point at different tables.
   - `details`: extra facts as ids and codes only, never names.
 
 ### Row rules
@@ -233,11 +235,52 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 - `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator). Refuses an id that was already erased (added after review), so a reused id cannot be erased by a retry.
 - Unknown clients, other agencies' clients and clients outside the caller's branch all get "You cannot change this client".
 
-## 7. Tests
+## 7. Staff profiles (working details about each staff member)
+
+Rules, who can do what and the messages are in [staff-profiles.md](staff-profiles.md).
+
+### Table
+
+- `public.staff_profiles` (M14): at most one row per member, created the first time something is set; no row means nothing recorded yet.
+  - `membership_id` (primary key): the member; permanent.
+  - `agency_id`: the tenant wall. An agency with profiles cannot be deleted.
+  - `phone`: a contact number (optional).
+  - `contracted_hours_per_week`: the contracted hours, 0 to 168 (optional).
+  - `weekly_hour_limit`: the weekly hours at which the system warns, never blocks; empty means the agency default (a later task).
+  - `created_at`, `updated_at`: housekeeping.
+
+### Row rules
+
+- `staff_profiles_membership_same_agency_fkey`: the member belongs to the same agency (composite foreign key on `(agency_id, membership_id)`, on delete restrict).
+- `staff_profiles_phone_check`: empty, or 7 to 20 characters of digits, spaces, `+ ( ) -`, at least 7 digits, no space at either end.
+- `staff_profiles_contracted_hours_check`: 0 to 168.
+- `staff_profiles_weekly_hour_limit_check`: more than 0, at most 168. Not tied to the contracted hours.
+
+### Index
+
+- `staff_profiles_agency_idx` (agency): the agency-wide list coordinators and above read, and the link to `agencies`. The primary key already serves one member's profile and the link back to `memberships`.
+
+### Triggers
+
+- `staff_profiles_set_updated_at` (M14): stamps `updated_at`, reusing `set_updated_at` (M1).
+- `staff_profile_id_immutable()` with trigger `staff_profiles_membership_id_immutable` (M14): a profile's member can never be changed, on any path, the service role and the SQL editor included.
+
+### Protection
+
+- `staff_profiles_read` (policy): an active coordinator, manager or admin sees all of the agency's profiles; every active member sees their own. Deactivated members, other agencies, platform staff and `anon` see nothing.
+- Grants: `authenticated` may only select (column grants). `anon` has nothing. `service_role` keeps select, insert and update but cannot delete or truncate (the same pattern as `clients`).
+
+### Functions
+
+- `public.update_staff_phone(member, phone)` (M15): yourself (any role) or someone strictly below you in the locked chain; the member must be active. Blank clears; spaces at either end are trimmed. A carer setting their own phone takes no agency lock. Records `staff_profile.phone_updated` (`by_self`, `cleared`).
+- `public.update_staff_hours(member, contracted, limit)` (M15): an active manager or admin, for someone strictly below them in the locked chain; the owner alone may also set their own (the user's decision, 2026-12-11). Coordinators and carers never. The member must be active. Both values replaced together; null clears. Records `staff_profile.hours_updated` (`fields`).
+- Both create the profile row the first time something is set, write no event when nothing changes, and never delete a profile. Unknown members, other agencies and anyone outside the caller's branch get "You cannot change this member".
+
+## 8. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-506 tests in 13 files (Task 6).
+603 tests in 15 files (Task 7).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -300,3 +343,14 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - R01–R06 demotion to carer moves clients; promotions and other demotions do not; `moved` still counts members only.
   - C01–C02 containment of an agency with clients still works.
   - G01–G02 the replaced functions' grants are unchanged.
+- `staff_profiles_test.sql` (40): Agency A (owner, admin, two manager branches with coordinators and carers, a deactivated coordinator with a profile, a carer with none), Agency X and a platform staff user; fixture profiles inserted on the operator path.
+  - P01–P11 protection: no direct writes for signed-in users, nothing for `anon`, the service role can read but not delete or truncate, RLS on, and nobody can change a profile's member.
+  - C01–C15 every row check (phone characters, length, digits, spaces at the ends; hours and limit bounds; another agency's member) and valid profiles, a limit below the contracted hours included.
+  - U01 `updated_at` is set by the trigger.
+  - V01–V13 who sees what: owner, admin, managers and coordinators see all of the agency's profiles; a carer sees only their own; a carer with none, deactivated members, other agencies, `anon` and platform staff see nothing.
+- `staff_profile_functions_test.sql` (57): Agency A (owner, admin, three managers, one deactivated; coordinators and carers, one coordinator deactivated with a profile), Agency X, and a login with no membership. Each call's result and events are stored, then checked.
+  - N01–N21 `update_staff_phone`: carers set and clear their own, trimming, coordinators and managers below them only, no siblings or anyone above, deactivated and other-agency targets, bad phones, stale callers, no row created by a clear, `anon`.
+  - H01–H28 `update_staff_hours`: managers and the owner below them only, only changed columns listed, values compared as stored, coordinators and carers refused, nobody sets their own except the owner, deactivated and other-agency targets, bad values, stale callers, `anon`.
+  - D01–D02 a deactivated member's profile stays readable and unchanged.
+  - K01–K04 every staff_profile event has exactly its catalogue keys; both actions occur; no digit in any event's details; `fields` holds only column codes.
+  - G01–G02 the grants.
