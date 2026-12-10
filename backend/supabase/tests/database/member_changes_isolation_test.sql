@@ -2,7 +2,7 @@
 -- fixed when the transaction starts, so these need their own file.
 begin transaction isolation level repeatable read;
 create extension if not exists pgtap with schema extensions;
-select plan(3);
+select plan(4);
 
 -- A signed-in caller (fake id; no data needed: the check runs first).
 do $$
@@ -23,6 +23,11 @@ select throws_ok(
   $$select public.reactivate_member('00000000-0000-4000-8000-000000000000'::uuid)$$,
   'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
   '03 reactivate_member refuses to run under REPEATABLE READ');
+select throws_ok(
+  $$select public.reassign_member('00000000-0000-4000-8000-000000000000'::uuid,
+                                  '00000000-0000-4000-8000-000000000000'::uuid)$$,
+  'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
+  '04 reassign_member refuses to run under REPEATABLE READ');
 
 select * from finish();
 rollback;
