@@ -18,6 +18,7 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 - **Source.** `app` means a signed-in person did it, and the actor is recorded. `operator` means the service role or SQL editor did it (no actor). `system` is reserved for later automatic jobs (no actor).
 - **Size.** `details` is a JSON object of at most 2,048 bytes.
 - **Erasure references.** The `request_ref` of `client.erased` is a reference code such as `ERASE-2027-001`, never a name. See [clients.md](clients.md).
+- **Staff profiles.** Staff profile events never hold the phone number or the hours, only which columns changed and whether it was a self-change or a clear. See [staff-profiles.md](staff-profiles.md).
 
 ## Who can see what
 
@@ -44,8 +45,10 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 | `client.status_changed` | app | client | `from_status`, `to_status` | `set_client_status` |
 | `client.responsible_changed` | app | client | `from_responsible`, `to_responsible` (membership ids) | `change_client_responsible`; also `deactivate_member` and `change_member_role`, one per moved client |
 | `client.erased` | operator | client | `request_ref` (the written request's reference) | `private.erase_client` |
+| `staff_profile.phone_updated` | app | staff_profile (the member's membership id) | `by_self` (true or false), `cleared` (true or false). Never the number. | `update_staff_phone` |
+| `staff_profile.hours_updated` | app | staff_profile (the member's membership id) | `fields` (array of changed column codes, never values). When the owner sets their own hours, actor and subject are the same. | `update_staff_hours` |
 
-The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. A new action needs a new row here and in the matching test.
+The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. `staff_profile_functions_test.sql` (K01) does the same for staff profile events, and (K03) checks that no staff profile event holds a digit. A new action needs a new row here and in the matching test.
 
 ## Adding a new action
 
