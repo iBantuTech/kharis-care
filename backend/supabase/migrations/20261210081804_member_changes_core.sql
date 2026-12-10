@@ -51,10 +51,37 @@ begin
          (case when m.role = 'carer' then null else v_base + 1 + t.depth end);
 end $$;
 
--- 3. move_reports_up: move ALL direct reports of a member, whatever their
--- status, to that member's own manager, recomputing each moved subtree.
--- Returns how many reports moved. The owner has no manager, so refuses it.
--- Reports are locked in id order so concurrent callers cannot deadlock.
+-- 3. nearest_active_ancestor: walk up from a member's manager to the first
+-- active person and hold that row FOR SHARE. At most 50 steps (S8). Raises if
+-- there is none, so nobody is ever handed to a deactivated manager. The one
+-- upward walker: move_reports_up and reactivate_member both use it.
+create function private.nearest_active_ancestor(p_member uuid)
+returns uuid language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_next  uuid;
+  v_row   public.memberships;
+  v_steps integer := 0;
+begin
+  select m.managed_by into v_next from public.memberships m where m.id = p_member;
+  loop
+    v_steps := v_steps + 1;
+    if v_next is null or v_steps > 50 then
+      raise exception 'No active manager was found above this member';
+    end if;
+    select * into v_row from public.memberships m where m.id = v_next for share;
+    exit when v_row.status = 'active';
+    v_next := v_row.managed_by;
+  end loop;
+  return v_row.id;
+end $$;
+
+-- 4. move_reports_up: move ALL direct reports of a member, whatever their
+-- status, to the nearest active person above that member (normally their own
+-- manager; higher only after a privileged change), recomputing each moved
+-- subtree. Returns how many reports moved. The owner has no manager, so
+-- refuses it. Reports are locked in id order so concurrent callers cannot
+-- deadlock.
 create function private.move_reports_up(p_member uuid)
 returns integer language plpgsql security definer set search_path = ''
 as $$
@@ -72,6 +99,7 @@ begin
   if v_parent is null then
     raise exception 'move_reports_up: the owner has no manager to move reports up to';
   end if;
+  v_parent := private.nearest_active_ancestor(p_member);
 
   for v_report in
     select c.id from public.memberships c
@@ -85,7 +113,7 @@ begin
   return n;
 end $$;
 
--- 4. rename_member: a member's ancestor, or the member themselves, changes
+-- 5. rename_member: a member's ancestor, or the member themselves, changes
 -- their name. Unknown ids, other agencies and anyone the actor is not above
 -- all get the same generic error, so existence is not leaked. The owner has
 -- no ancestor, so only the owner can rename the owner.
@@ -163,9 +191,10 @@ begin
   -- TODO(audit): record the rename once audit_events exists (Task 4).
 end $$;
 
--- 5. Grants: helpers are private to the database; rename_member is for
+-- 6. Grants: helpers are private to the database; rename_member is for
 -- signed-in users only.
 revoke all on function private.assert_read_committed() from public, anon, authenticated;
+revoke all on function private.nearest_active_ancestor(uuid) from public, anon, authenticated;
 revoke all on function private.place_under(uuid, uuid) from public, anon, authenticated;
 revoke all on function private.move_reports_up(uuid) from public, anon, authenticated;
 revoke all on function public.rename_member(uuid, text) from public, anon;

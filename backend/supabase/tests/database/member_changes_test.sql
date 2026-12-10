@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(58);
+select plan(61);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -115,14 +115,15 @@ $$;
 insert into auth.users (id, email)
 select pg_temp.u(n), n || '@test.local'
   from unnest(array['a', 'b', 'c', 'd', 'e', 'cc1', 'bc1', 'g', 'x',
-                    'o', 'p1', 'p2', 'b_new', 'z_x']
+                    'o', 'p1', 'p2', 'b_new', 'z_x', 'q', 'q1', 'q2', 'q3']
               || array(select 'z_' || i from generate_series(1, 50) i)) n;
 
 insert into public.agencies (id, name, country_code, time_zone) values
   (pg_temp.u('agencyA'), 'Agency A', 'GB', 'Europe/London'),
   (pg_temp.u('agencyX'), 'Agency X', 'GB', 'Europe/London'),
   (pg_temp.u('agencyO'), 'Agency O', 'GB', 'Europe/London'),
-  (pg_temp.u('agencyZ'), 'Agency Z', 'GB', 'Europe/London');
+  (pg_temp.u('agencyZ'), 'Agency Z', 'GB', 'Europe/London'),
+  (pg_temp.u('agencyQ'), 'Agency Q', 'GB', 'Europe/London');
 
 do $$
 begin
@@ -314,6 +315,29 @@ select ok(pg_temp.exec_as('anon', null,
     format('select public.reactivate_member(%L)', pg_temp.mid('c')))
     like 'error:permission denied%',
   'X02 anonymous users cannot call reactivate_member');
+
+-- ===== Y01-Y03: the team never goes to a deactivated manager =====
+-- Agency Q: owner q manages admin q1, who manages admin q2, who manages
+-- coordinator q3. q1 is deactivated through the privileged path, so q2 is
+-- left under a deactivated manager. When q deactivates q2, q3 must go to q
+-- (the nearest active person above q2), not to q1.
+do $$
+begin
+  perform private.create_owner(pg_temp.u('agencyQ'), pg_temp.u('q'), 'Q');
+  perform pg_temp.add_as('q', 'q1', 'admin', 'Q1');
+  perform pg_temp.add_as('q1', 'q2', 'admin', 'Q2');
+  perform pg_temp.add_as('q2', 'q3', 'coordinator', 'Q3');
+end $$;
+update public.memberships set status = 'deactivated', deactivated_at = now()
+ where user_id = pg_temp.u('q1');
+
+select is(pg_temp.deact('q', pg_temp.mid('q2')), 'ok:1',
+  'Y01 the owner deactivates a manager whose own manager was deactivated by an operator');
+select is(pg_temp.shape('q3'), 'coordinator|2|q|active',
+  'Y02 the report goes to the nearest active person above, not the deactivated manager');
+select lives_ok('set constraints all immediate',
+  'Y03 the tree passes every structure rule after the move');
+set constraints all deferred;
 
 select * from finish();
 rollback;

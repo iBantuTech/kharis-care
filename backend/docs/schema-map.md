@@ -11,7 +11,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261206221445_tenancy_core.sql` (M1): the agencies, their settings, memberships, RLS, grants, write fencing and operator containment. Not wrapped in a transaction (predates the rule).
 - `20261207210638_staff_hierarchy.sql` (M2): the staff tree (`managed_by`, `priority`), structure rules S1 to S7, `create_owner`, `add_member`, `my_team`; removes the direct update path on memberships. Not wrapped in a transaction (predates the rule).
 - `20261209203753_hierarchy_followups.sql` (M3): the 50-level limit (S8) and a required name in `add_member`. The first migration with its own `begin;` / `commit;`.
-- `20261210081804_member_changes_core.sql` (M4): the shared tree-move helpers (`assert_read_committed`, `place_under`, `move_reports_up`) and `rename_member`.
+- `20261210081804_member_changes_core.sql` (M4): the shared tree-move helpers (`assert_read_committed`, `place_under`, `nearest_active_ancestor`, `move_reports_up`) and `rename_member`.
 - `20261210094331_deactivate_reactivate.sql` (M5): `deactivate_member` and `reactivate_member`.
 
 ## 2. Tenancy (who belongs where)
@@ -58,7 +58,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 
 - Default privileges are revoked from `anon` and `authenticated` (M1): nothing new is exposed by accident.
 - `authenticated` may read all five public tables, and update only named columns: agency `name`, `time_zone`; the three `agency_settings` values; the two `role_surface_settings` flags (M1).
-- No insert, update or delete on `memberships` or `agencies` through the API (the update grant on memberships was revoked in M2).
+- No insert, update or delete on `memberships` through the API (the update grant was revoked in M2). No insert or delete on `agencies`; its only API update is the `name`/`time_zone` grant above.
 - `authenticated` has usage on schema `private` only so policies can call the helpers; each private function is revoked from `public` and granted only where needed.
 
 ## 3. Staff tree (who manages whom)
@@ -84,7 +84,8 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `subtree(root)` (M2): a member and everyone beneath them, with depth and a name path. Counts through deactivated people; capped at 50 levels and guarded against cycles. The single tree walker: reuse it.
 - `assert_read_committed()` (M4): refuses anything but READ COMMITTED, with the structure check's message. Every member-change function calls it first, because their fresh re-read of the actor only works under READ COMMITTED.
 - `place_under(member, manager)` (M4): puts one member under a new manager and recomputes the priorities of everyone beneath them in one statement (manager + 1 + depth; carers NULL). No permission checks: callers do them. Task 3 (promote, reassign) will reuse it.
-- `move_reports_up(member)` (M4): moves every direct report of a member, whatever their status, to that member's own manager (through `place_under`) and returns how many moved. Refuses the owner.
+- `nearest_active_ancestor(member)` (M4): walks up from a member's manager to the first active person (at most 50 steps), holds that row `FOR SHARE` and returns it; raises if there is none. The one upward walker, used by `move_reports_up` and `reactivate_member`, so nobody is ever handed to a deactivated manager.
+- `move_reports_up(member)` (M4): moves every direct report of a member, whatever their status, to the nearest active person above that member (normally their own manager), through `place_under`, and returns how many moved. Refuses the owner.
 
 ### Structure check (applies to every path, the privileged one included)
 
@@ -98,7 +99,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `public.add_member(user, role, name)` (M2, replaced in M3): the only way a signed-in user adds someone. The new member lands under the actor, priority actor + 1 (carers null), active. Needs a real name (M3) and refuses to go below level 50 (M3). Follows the fencing pattern (section 4).
 - `public.my_team()` (M2): the caller and everyone beneath them, with depth and path. Siblings and other branches are invisible. An inactive caller gets nothing.
 - `public.rename_member(member, name)` (M4): an ancestor renames a member of any status, or an active member renames themselves. A name is required. A carer renaming themselves takes no lock (one guarded update).
-- `public.deactivate_member(member)` (M5): active staff strictly above the member deactivate them. Their whole team moves up to their manager first, so no member is left under a deactivated manager. Returns how many reports moved. Nobody can deactivate themselves or the owner.
+- `public.deactivate_member(member)` (M5): active staff strictly above the member deactivate them. Their whole team moves up first, to the nearest active person above them (normally their manager), so no member is left under a deactivated manager. Returns how many reports moved. Nobody can deactivate themselves or the owner.
 - `public.reactivate_member(member)` (M5): active staff strictly above a deactivated member make them active again, under the nearest active person above them. Refuses anything that would go below level 50 (a safety net). Old reports are not moved back.
 - All three member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked. Each has a `TODO(audit)` where Task 4 will record the change.
 
@@ -135,9 +136,10 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - L01–L07 the 50-level limit (S8).
   - D01–D03 no direct update, insert or delete on memberships.
 - `isolation_level_test.sql` (2): containment and staff-tree changes refuse REPEATABLE READ. Separate file because the isolation level is fixed when the transaction starts.
-- `member_changes_test.sql` (58): the tree A > B > C > carer, A > D > E, plus a carer directly under B, a second agency, an admin-under-admin agency and a 50-level chain.
+- `member_changes_test.sql` (61): the tree A > B > C > carer, A > D > E, plus a carer directly under B, a second agency, an admin-under-admin agency, an agency with a privileged-deactivated manager, and a 50-level chain.
   - R01–R22 `rename_member`: who may rename whom, self-renames (carer and owner included), the generic error, blank names, deactivated actors and targets, anon.
   - V01–V22 `deactivate_member`: who may deactivate whom, the team moving up (deactivated reports too), priorities, admin under admin, no deactivated managers left, the structure rules still hold.
   - W01–W12 `reactivate_member`: who may reactivate whom, back under the recorded manager, up to the nearest active ancestor after a privileged change, and the S8 safety net (planted by switching the structure trigger off inside the rolled-back test, because such a tree cannot be built legitimately).
   - X01–X02 anon cannot call deactivate or reactivate.
+  - Y01–Y03 when the target's manager was deactivated through the privileged path, the team moves to the nearest active person above, never to a deactivated manager.
 - `member_changes_isolation_test.sql` (3): the three member-change functions refuse REPEATABLE READ.

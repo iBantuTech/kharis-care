@@ -1,11 +1,12 @@
 -- Kharis Care migration 5: deactivate and reactivate a member.
 -- Rules: backend/docs/staff-hierarchy.md (the tree, S1 to S8, ancestors).
 --
--- deactivate_member moves the member's whole team up to the member's own
--- manager, so no member is ever left under a deactivated manager (when the
--- change goes through these functions). reactivate_member puts the member
--- back under the nearest active person above them. Both use the helpers from
--- migration 4 (move_reports_up, place_under, assert_read_committed).
+-- deactivate_member moves the member's whole team up to the nearest active
+-- person above the member (normally their own manager), so no member is ever
+-- left under a deactivated manager (when the change goes through these
+-- functions). reactivate_member puts the member back under the nearest active
+-- person above them. Both use the helpers from migration 4 (move_reports_up,
+-- place_under, nearest_active_ancestor, assert_read_committed).
 --
 -- The Supabase CLI does not wrap a migration in a transaction, so this file
 -- opens and commits its own: it applies all-or-nothing.
@@ -13,7 +14,8 @@ begin;
 
 -- 1. deactivate_member: an active staff member strictly above the target
 -- deactivates them. All the target's direct reports, whatever their status,
--- move to the target's manager, with priorities recomputed. The target keeps
+-- move to the nearest active person above the target (normally the target's
+-- manager), with priorities recomputed. The target keeps
 -- its own managed_by and priority for history. Returns how many reports moved.
 -- The deferred structure check validates the final tree at commit.
 create function public.deactivate_member(p_member_id uuid)
@@ -101,8 +103,7 @@ declare
   v_actor  public.memberships;
   v_target public.memberships;
   v_mgr    public.memberships;
-  v_next   uuid;
-  v_steps  integer := 0;
+  v_mgr_id uuid;
   v_depth  integer;
 begin
   if v_uid is null then
@@ -154,18 +155,10 @@ begin
     raise exception 'This member is not deactivated';
   end if;
 
-  -- 6. Walk up the recorded chain to the nearest active person, and hold them.
-  --    At most 50 steps (S8); in practice it stops at the first.
-  v_next := v_target.managed_by;
-  loop
-    v_steps := v_steps + 1;
-    if v_next is null or v_steps > 50 then
-      raise exception 'No active manager was found above this member';
-    end if;
-    select * into v_mgr from public.memberships m where m.id = v_next for share;
-    exit when v_mgr.status = 'active';
-    v_next := v_mgr.managed_by;
-  end loop;
+  -- 6. The nearest active person in the recorded chain (held FOR SHARE by the
+  --    helper). In practice it is the recorded manager.
+  v_mgr_id := private.nearest_active_ancestor(v_target.id);
+  select * into v_mgr from public.memberships m where m.id = v_mgr_id;
 
   -- 7. S8: the target and anyone still beneath them must stay within 50 levels.
   --    Reactivation only ever moves a member up, so this is a safety net.
