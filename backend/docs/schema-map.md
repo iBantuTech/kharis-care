@@ -1,0 +1,143 @@
+# Schema map: what is where in the backend, and why
+
+One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
+
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate).
+
+## 1. Migrations
+
+All in `backend/supabase/migrations/`. Merged migrations are never edited; a change goes in a new file.
+
+- `20261206221445_tenancy_core.sql` (M1): the agencies, their settings, memberships, RLS, grants, write fencing and operator containment. Not wrapped in a transaction (predates the rule).
+- `20261207210638_staff_hierarchy.sql` (M2): the staff tree (`managed_by`, `priority`), structure rules S1 to S7, `create_owner`, `add_member`, `my_team`; removes the direct update path on memberships. Not wrapped in a transaction (predates the rule).
+- `20261209203753_hierarchy_followups.sql` (M3): the 50-level limit (S8) and a required name in `add_member`. The first migration with its own `begin;` / `commit;`.
+- `20261210081804_member_changes_core.sql` (M4): the shared tree-move helpers (`assert_read_committed`, `place_under`, `move_reports_up`) and `rename_member`.
+- `20261210094331_deactivate_reactivate.sql` (M5): `deactivate_member` and `reactivate_member`.
+
+## 2. Tenancy (who belongs where)
+
+### Type
+
+- `public.app_role` (M1): the four roles, `carer`, `coordinator`, `registered_manager`, `admin`. An enum because roles are fixed; statuses are text with a CHECK instead.
+
+### Tables
+
+- `public.country_settings` (M1): one row per country (time zone, currency, data region, regulator). Data, not code, so a new country is a row. Only `GB` is enabled.
+- `public.agencies` (M1): the tenants. `name`, `country_code`, `time_zone`, `status`. `status` is informational in v1 and does NOT block access; to contain an agency, deactivate its memberships.
+- `public.agency_settings` (M1): one row per agency of tunable safety settings (geostamp radius, unrecorded dose alert, photos on or off). Created automatically with the agency.
+- `public.role_surface_settings` (M1): per agency and role, whether that role may use the app and/or the dashboard. At least one must stay on. Created automatically with the agency.
+- `public.memberships` (M1, tree columns M2): one login in one agency with one role.
+  - Identity: `id`, `user_id` (unique: one login, one agency), `agency_id`.
+  - Role and status: `role` (`app_role`), `status` (`invited`, `active`, `deactivated`), `deactivated_at`.
+  - Name: `full_name` (required by `add_member` since M3; the privileged path may still leave it null).
+  - Tree (M2): `managed_by` (the manager; null only for the owner), `priority` (system-maintained depth; carers null).
+  - Timestamps: `created_at`, `deactivated_at`.
+- `private.platform_staff` (M1): our own support staff. Lives in `private`, so the API cannot reach it.
+
+### Helpers (schema `private`, security definer)
+
+- `current_agency_id()` (M1): the caller's agency, only if their membership is active. Used by every policy.
+- `current_app_role()` (M1): the caller's role, only if active. The role always comes from `memberships`, never from the token.
+- `is_platform_staff()` (M1): whether the caller is in `private.platform_staff`.
+
+### Housekeeping triggers
+
+- `set_updated_at` (M1): stamps `updated_at` on `agencies` and `agency_settings`.
+- `validate_time_zone` (M1): rejects an agency time zone Postgres does not know.
+- `agencies_after_insert` (M1): creates the agency's settings row and its four role surface rows.
+
+### Policies (row-level security is on for every table)
+
+- `country_settings_read` (M1): any signed-in user can read countries.
+- `agencies_read`, `agency_settings_read`, `surface_read` (M1): your own agency only; platform staff can read every agency's configuration.
+- `agencies_admin_update`, `agency_settings_admin_update`, `surface_admin_update` (M1): only an active admin of that agency can update.
+- `memberships_read` (M1): a carer sees only their own row; coordinators and above see the whole agency. Platform staff see none.
+- `memberships_admin_update` (M1): REMOVED in M2. Memberships change only through functions.
+
+### Grant rules
+
+- Default privileges are revoked from `anon` and `authenticated` (M1): nothing new is exposed by accident.
+- `authenticated` may read all five public tables, and update only named columns: agency `name`, `time_zone`; the three `agency_settings` values; the two `role_surface_settings` flags (M1).
+- No insert, update or delete on `memberships` or `agencies` through the API (the update grant on memberships was revoked in M2).
+- `authenticated` has usage on schema `private` only so policies can call the helpers; each private function is revoked from `public` and granted only where needed.
+
+## 3. Staff tree (who manages whom)
+
+Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
+
+### Row rules on `memberships` (M2)
+
+- `memberships_manager_same_agency_fkey`: S1, the manager is in the same agency (composite foreign key on `(agency_id, managed_by)`).
+- `memberships_owner_is_root_check`: S2, no manager if and only if admin with priority 1.
+- `memberships_one_owner_per_agency` (unique partial index): S2, one owner per agency.
+- `memberships_carer_priority_check`: S5 (row part), carers have no priority, everyone else does.
+- `memberships_priority_positive_check`: priority is 1 or more.
+- `memberships_not_own_manager_check`: nobody manages themselves.
+- `memberships_managed_by_idx`: index for walking down the tree.
+
+### Helpers (schema `private`)
+
+- `role_rank(role)` (M2): role as a number, higher is higher.
+- `priority_rank(priority)` (M2): priority for comparing, with NULL (carers) as the lowest rank. Never compare raw priorities.
+- `role_can_manage(manager, member)` (M2): S4, may this role manage that role.
+- `role_can_add(actor, new)` (M2): the "who can add" table (same answer as `role_can_manage`).
+- `subtree(root)` (M2): a member and everyone beneath them, with depth and a name path. Counts through deactivated people; capped at 50 levels and guarded against cycles. The single tree walker: reuse it.
+- `assert_read_committed()` (M4): refuses anything but READ COMMITTED, with the structure check's message. Every member-change function calls it first, because their fresh re-read of the actor only works under READ COMMITTED.
+- `place_under(member, manager)` (M4): puts one member under a new manager and recomputes the priorities of everyone beneath them in one statement (manager + 1 + depth; carers NULL). No permission checks: callers do them. Task 3 (promote, reassign) will reuse it.
+- `move_reports_up(member)` (M4): moves every direct report of a member, whatever their status, to that member's own manager (through `place_under`) and returns how many moved. Refuses the owner.
+
+### Structure check (applies to every path, the privileged one included)
+
+- `assert_member_fits(member)` (M2, replaced in M3): checks one member against their manager: S3 (manager not a carer), S4 (manager outranks), S8 (not below level 50), S5 (priority = manager + 1). Takes `FOR SHARE` on the manager.
+- `check_membership_structure()` (M2): the trigger function. Refuses anything but READ COMMITTED, then checks the changed row and its direct reports.
+- `memberships_structure` (M2): the constraint trigger, DEFERRABLE INITIALLY DEFERRED (S7), so a whole subtree can be rewritten in one transaction and is checked at commit.
+
+### Functions
+
+- `private.create_owner(agency, user, name)` (M2): makes an agency's owner (root of the tree). Operators and tests only: granted to `service_role`, not to signed-in users.
+- `public.add_member(user, role, name)` (M2, replaced in M3): the only way a signed-in user adds someone. The new member lands under the actor, priority actor + 1 (carers null), active. Needs a real name (M3) and refuses to go below level 50 (M3). Follows the fencing pattern (section 4).
+- `public.my_team()` (M2): the caller and everyone beneath them, with depth and path. Siblings and other branches are invisible. An inactive caller gets nothing.
+- `public.rename_member(member, name)` (M4): an ancestor renames a member of any status, or an active member renames themselves. A name is required. A carer renaming themselves takes no lock (one guarded update).
+- `public.deactivate_member(member)` (M5): active staff strictly above the member deactivate them. Their whole team moves up to their manager first, so no member is left under a deactivated manager. Returns how many reports moved. Nobody can deactivate themselves or the owner.
+- `public.reactivate_member(member)` (M5): active staff strictly above a deactivated member make them active again, under the nearest active person above them. Refuses anything that would go below level 50 (a safety net). Old reports are not moved back.
+- All three member changes give the same "You cannot change this member" error for an unknown id, another agency, or anyone the actor is not above, so existence is not leaked. Each has a `TODO(audit)` where Task 4 will record the change.
+
+### Removed in M2 (so nobody looks for them)
+
+- The `update (role, status, full_name)` grant on memberships and the `memberships_admin_update` policy.
+- Triggers `memberships_00_lock_agency`, `memberships_check_actor_authority`, `memberships_keep_one_active_admin`, and the function `private.keep_one_active_admin()`. M1's comments still describe them; M1 is merged, so the comments stay.
+
+## 4. Fencing and containment
+
+- **The agency lock**: `pg_advisory_xact_lock(hashtextextended(agency_id::text, 0))`. Every write by a signed-in user takes it before any row lock, so writes in one agency and operator containment queue in the same order and cannot deadlock. Only active non-carer staff take it, so a carer or deactivated member cannot stall an agency.
+- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. The one exception is a carer renaming themselves: no lock, a single update that only matches while they are still active.
+- `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
+- `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
+- `private.lock_agency_on_membership_insert()` (M1): takes the agency lock on every membership insert, so containment either sees a new member or runs first.
+- `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only.
+- **READ COMMITTED is enforced in three places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), and the member-change functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data). All raise a clear error.
+- **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply.
+
+## 5. Tests
+
+All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
+
+- `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
+  - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
+  - 04–15 reads cannot cross agencies; carers see only themselves; anon sees nothing.
+  - 16–28 writes and escalation: no cross-agency edits, no self-promotion, no direct membership writes, platform staff table unreachable.
+  - 29–31 platform staff: read configuration, not memberships, no edits.
+  - 32–41 recovery, settings fencing (as `postgres`, RLS bypassed), containment.
+- `staff_hierarchy_test.sql` (72): several agencies built through `create_owner` and `add_member`.
+  - S01–S17 structure rules on the privileged path, including no cycles.
+  - A01–A32 `add_member`: who can add whom, stale actors, wrong users, anon, required names.
+  - T01–T11 `my_team`: ordering, branches invisible, paths, inactive callers.
+  - L01–L07 the 50-level limit (S8).
+  - D01–D03 no direct update, insert or delete on memberships.
+- `isolation_level_test.sql` (2): containment and staff-tree changes refuse REPEATABLE READ. Separate file because the isolation level is fixed when the transaction starts.
+- `member_changes_test.sql` (58): the tree A > B > C > carer, A > D > E, plus a carer directly under B, a second agency, an admin-under-admin agency and a 50-level chain.
+  - R01–R22 `rename_member`: who may rename whom, self-renames (carer and owner included), the generic error, blank names, deactivated actors and targets, anon.
+  - V01–V22 `deactivate_member`: who may deactivate whom, the team moving up (deactivated reports too), priorities, admin under admin, no deactivated managers left, the structure rules still hold.
+  - W01–W12 `reactivate_member`: who may reactivate whom, back under the recorded manager, up to the nearest active ancestor after a privileged change, and the S8 safety net (planted by switching the structure trigger off inside the rolled-back test, because such a tree cannot be built legitimately).
+  - X01–X02 anon cannot call deactivate or reactivate.
+- `member_changes_isolation_test.sql` (3): the three member-change functions refuse REPEATABLE READ.
