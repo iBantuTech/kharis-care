@@ -273,27 +273,27 @@ select ok(pg_temp.seen('k1') = 'ok:2' and pg_temp.seen('co') = 'ok:6',
   'I02 the carer sees their new row, and so does their coordinator');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('k1'),
     pg_temp.ins(pg_temp.u('bad-1'), pg_temp.u('agencyA'), pg_temp.mid('k2'), 'as someone else'))
-    like '%row-level security%',
+    like '%only add notes as yourself%',
   'I03 a carer cannot add a row under another member''s id');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('k1'),
     pg_temp.ins(pg_temp.u('bad-2'), pg_temp.u('agencyB'), pg_temp.mid('k1'), 'wrong agency'))
-    like '%row-level security%',
+    like '%only add notes as yourself%',
   'I04 a carer cannot add a row with another agency''s id');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('k1'),
     pg_temp.ins(pg_temp.u('bad-3'), pg_temp.u('agencyB'), pg_temp.mid('bk'), 'into the other agency'))
-    like '%row-level security%',
+    like '%only add notes as yourself%',
   'I05 a carer cannot add a row as a member of another agency');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('co'),
     pg_temp.ins(pg_temp.u('bad-4'), pg_temp.u('agencyA'), pg_temp.mid('k1'), 'for my carer'))
-    like '%row-level security%',
+    like '%only add notes as yourself%',
   'I06 a coordinator cannot add a row under their carer''s id');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('kd'),
     pg_temp.ins(pg_temp.u('bad-5'), pg_temp.u('agencyA'), pg_temp.mid('kd'), 'after deactivation'))
-    like '%row-level security%',
+    like '%Your access changed while this request was running%',
   'I07 a deactivated member cannot add a row');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('ps'),
     pg_temp.ins(pg_temp.u('bad-6'), pg_temp.u('agencyA'), pg_temp.mid('k1'), 'from platform staff'))
-    like '%row-level security%',
+    like '%You are not a member of an agency%',
   'I08 platform staff cannot add a row');
 select ok(pg_temp.exec_as('authenticated', pg_temp.u('k1'),
     pg_temp.ins(pg_temp.u('bad-7'), pg_temp.u('agencyA'), pg_temp.mid('k1'), '   '))
@@ -357,8 +357,10 @@ select ok((select created_at = now() from public.sync_probe where id = pg_temp.u
 
 -- ===== F01-F06: the writer fence (migration 19) =====
 -- The race itself (a deactivation at the same moment as an insert) needs two
--- connections; it belongs to the two-connection concurrency check script.
--- Refusals stay with the insert policy: I03-I08 above are unchanged.
+-- connections and is not covered by any test in the repository yet. The
+-- planned two-connection concurrency check script (a later task) should cover it.
+-- The fence refuses writers who do not qualify itself (I03-I08 above check
+-- its messages); the insert policy stays as a second wall.
 select ok(exists (select 1 from information_schema.triggers t
                    where t.event_object_schema = 'public'
                      and t.event_object_table = 'sync_probe'

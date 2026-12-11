@@ -14,10 +14,12 @@
 --   - then the writer's own membership row is re-read with a fresh snapshot
 --     and held FOR SHARE until the insert commits. A deactivation either
 --     commits first (and the insert is refused) or waits for the insert.
--- It fences only a row the writer is adding as themselves. Every other case
--- (someone else's id, another agency, a deactivated or unknown writer) is left
--- to the insert policy, which refuses it as before. The privileged path (no
--- signed-in user) is not fenced, as with every other authority check.
+-- It refuses every signed-in writer who does not qualify (no membership, not
+-- active, or a row that is not their own) itself, with a plain message; the
+-- insert policy stays as a second wall. (Review: returning NEW and leaving
+-- these to the policy let the race through, because the policy reads with the
+-- statement's older snapshot.) The privileged path (no signed-in user) is not
+-- fenced, as with every other authority check.
 --
 -- Under REPEATABLE READ the FOR SHARE re-read fails with a serialization error
 -- if the membership changed after the snapshot, so the insert is still refused.
@@ -41,14 +43,20 @@ begin
     return new;
   end if;
 
-  -- 1. Before any lock: only an active member adding a row as themselves is
-  --    fenced here. Anything else is refused by the policy sync_probe_insert.
+  -- 1. Before any lock: only an active member adding a row as themselves goes
+  --    on. Anyone else is refused HERE, not left to the policy: the policy
+  --    reads with the statement's older snapshot, so in a race it could still
+  --    see a just-deactivated writer as active.
   select * into v_actor from public.memberships m where m.user_id = v_uid;
-  if not found
-     or v_actor.status <> 'active'
-     or new.membership_id is distinct from v_actor.id
+  if not found then
+    raise exception 'You are not a member of an agency';
+  end if;
+  if v_actor.status <> 'active' then
+    raise exception 'Your access changed while this request was running';
+  end if;
+  if new.membership_id is distinct from v_actor.id
      or new.agency_id is distinct from v_actor.agency_id then
-    return new;
+    raise exception 'You can only add notes as yourself, in your own agency';
   end if;
 
   -- 2. Active non-carers take the agency lock, before any row lock.

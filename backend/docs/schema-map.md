@@ -318,7 +318,7 @@ Purpose, the publication rule, the hosted PowerSync setup and how to remove it a
 ### Triggers
 
 - `sync_probe_immutable()` with triggers `sync_probe_no_update_delete` (row) and `sync_probe_no_truncate` (statement): any update, delete or truncate fails with "Sync probe rows cannot be changed or deleted", on every path, `postgres` and the service role included. Does not block `drop table`.
-- `sync_probe_fence_writer()` with trigger `sync_probe_fence_writer` (M19, before each insert): fences a signed-in writer adding a row as themselves. Non-carers take the agency lock, carers don't. Then their own membership is re-read and held `FOR SHARE`, failing with "Your access changed while this request was running". Other cases are left to the policy. The privileged path is not fenced.
+- `sync_probe_fence_writer()` with trigger `sync_probe_fence_writer` (M19, before each insert): fences a signed-in writer adding a row as themselves. Non-carers take the agency lock, carers don't. Then their own membership is re-read and held `FOR SHARE`, failing with "Your access changed while this request was running". It refuses anyone else itself: no membership ("You are not a member of an agency"), not active ("Your access changed while this request was running"), or a row that is not their own ("You can only add notes as yourself, in your own agency"); the policy stays as a second wall. The privileged path is not fenced.
 
 ### Protection
 
@@ -418,5 +418,5 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - P01–P15 protection: RLS on, the column grants, no update, delete or truncate for anyone (the trigger stops `postgres`), the service role reads only, `anon` cannot add.
   - V01–V10 who sees what: owner, manager and coordinator see the whole agency; carers only their own; deactivated members, the other agency's rows, platform staff and `anon` nothing.
   - I01–I22 adding rows: own rows accepted; another member's id, another agency, a coordinator writing for a carer, deactivated members and platform staff refused; blank and 201-character notes refused, 200 accepted; `created_at` not settable; a repeated id fails with `23505` and makes no second row; corrections only within the agency, never to a missing row or itself.
-  - F01–F06 the writer fence: before each insert, security definer, not callable, coordinator and owner still add, the privileged path not fenced; the race itself needs two connections (the concurrency script).
+  - F01–F06 the writer fence: before each insert, security definer, not callable, coordinator and owner still add, the privileged path not fenced. The race itself needs two connections and is not covered by any test in the repository yet; the planned two-connection concurrency check script (a later task) should cover it.
   - B01–B02 the publication lists only `memberships` and `sync_probe` and is not "all tables".
