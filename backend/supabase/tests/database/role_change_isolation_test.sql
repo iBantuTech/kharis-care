@@ -13,7 +13,7 @@ end $$;
 
 select throws_ok(
   $$select public.change_member_role('00000000-0000-4000-8000-000000000000'::uuid, 'coordinator')$$,
-  'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
+  'P0001', 'This request must run under READ COMMITTED, not repeatable read',
   '01 change_member_role refuses to run under REPEATABLE READ');
 
 select * from finish();

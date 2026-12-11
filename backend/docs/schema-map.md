@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions), **M16** = migration 16 (cleanup: helpers, message, platform-staff guard), **M17** = migration 17 (operator discharge).
 
 ## 1. Migrations
 
@@ -11,7 +11,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261206221445_tenancy_core.sql` (M1): the agencies, their settings, memberships, RLS, grants, write fencing and operator containment. Not wrapped in a transaction (predates the rule).
 - `20261207210638_staff_hierarchy.sql` (M2): the staff tree (`managed_by`, `priority`), structure rules S1 to S7, `create_owner`, `add_member`, `my_team`; removes the direct update path on memberships. Not wrapped in a transaction (predates the rule).
 - `20261209203753_hierarchy_followups.sql` (M3): the 50-level limit (S8) and a required name in `add_member`. The first migration with its own `begin;` / `commit;`.
-- `20261210081804_member_changes_core.sql` (M4): the shared tree-move helpers (`assert_read_committed`, `place_under`, `nearest_active_ancestor`, `move_reports_up`) and `rename_member`.
+- `20261210081804_member_changes_core.sql` (M4): the shared tree-move helpers (`assert_read_committed`, `place_under`, `nearest_active_ancestor`, `move_reports_up`; the last two dropped in M16) and `rename_member`.
 - `20261210094331_deactivate_reactivate.sql` (M5): `deactivate_member` and `reactivate_member`.
 - `20261210121657_locked_chain.sql` (M6): the locked upward walk (`lock_chain`) and `move_reports_to`. It replaces rename, deactivate and reactivate so their authority decisions come from locked rows, with no change in behaviour.
 - `20261210123203_reassign_member.sql` (M7): `reassign_member`.
@@ -23,6 +23,8 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210200321_client_follow_responsible.sql` (M13): exact copies of `deactivate_member` and `change_member_role` (latest: M10), each with one variable and one block added that moves the member's clients to the receiver of their reports. Grants kept.
 - `20261210221115_staff_profiles.sql` (M14): the `staff_profiles` table, its row checks and index, the `updated_at` trigger, the permanent-member trigger, the read policy and grants. Rules in [staff-profiles.md](staff-profiles.md).
 - `20261210222113_staff_profile_functions.sql` (M15): `update_staff_phone` and `update_staff_hours`. No existing function changed.
+- `20261211081244_cleanup_helpers_and_guard.sql` (M16): drops `nearest_active_ancestor` and `move_reports_up`; a generic `assert_read_committed` message; the platform-staff guard (two triggers). No table or column changed.
+- `20261211082117_operator_discharge_client.sql` (M17): the operator's `discharge_client`. No existing function changed.
 
 ## 2. Tenancy (who belongs where)
 
@@ -42,7 +44,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
   - Name: `full_name` (required by `add_member` since M3; the privileged path may still leave it null).
   - Tree (M2): `managed_by` (the manager; null only for the owner), `priority` (system-maintained depth; carers null).
   - Timestamps: `created_at`, `deactivated_at`.
-- `private.platform_staff` (M1): our own support staff. Lives in `private`, so the API cannot reach it.
+- `private.platform_staff` (M1): our own support staff. Lives in `private`, so the API cannot reach it. Since M16 a platform-staff login can never also hold a membership (see "Platform-staff guard" below).
 
 ### Helpers (schema `private`, security definer)
 
@@ -55,6 +57,13 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `set_updated_at` (M1): stamps `updated_at` on `agencies` and `agency_settings`.
 - `validate_time_zone` (M1): rejects an agency time zone Postgres does not know.
 - `agencies_after_insert` (M1): creates the agency's settings row and its four role surface rows.
+
+### Platform-staff guard (M16; every path, the privileged one included)
+
+- `guard_membership_not_platform_staff()` with trigger `memberships_platform_staff_guard` (before insert, or a change of `user_id`, on `memberships`): "A platform staff login cannot be a member of an agency".
+- `guard_platform_staff_not_member()` with trigger `platform_staff_member_guard` (the same events on `platform_staff`): "A member of an agency cannot be made platform staff". Any membership counts, deactivated ones too.
+- Requires READ COMMITTED: the platform-staff side always, the membership side on a `user_id` change (inserts are refused at commit by the structure check). Migration 16 itself aborts if any login is already on both sides (added after review).
+- Both take a lock on the login first (key `'platform-staff:' + login id`, never the same as an agency lock), so the two sides cannot both pass at once. Why: a platform-staff login that was also a member would see that agency's staff, audit events and clients as a member.
 
 ### Policies (row-level security is on for every table)
 
@@ -92,10 +101,9 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `role_can_manage(manager, member)` (M2): S4, may this role manage that role.
 - `role_can_add(actor, new)` (M2): the "who can add" table (same answer as `role_can_manage`).
 - `subtree(root)` (M2): a member and everyone beneath them, with depth and a name path. Counts through deactivated people; capped at 50 levels and guarded against cycles. The downward walker: reuse it. Since M6 it is no longer used for authority decisions, only for listing a team and counting depth.
-- `assert_read_committed()` (M4): refuses anything but READ COMMITTED, with the structure check's message. Every member-change function calls it first, because their fresh re-read of the actor only works under READ COMMITTED.
+- `assert_read_committed()` (M4): refuses anything but READ COMMITTED, with the generic message "This request must run under READ COMMITTED, not …" (M16; it said "the staff tree" before). Every member-change function calls it first, because their fresh re-read of the actor only works under READ COMMITTED.
 - `place_under(member, manager)` (M4): first sets the member's manager, then recomputes the priorities of the member and everyone beneath them in a second update (manager + 1 + depth; carers NULL). Both run in the calling function's transaction. No permission checks: callers do them. Used by `reassign_member` (M7) and `change_member_role` (M8); `deactivate_member` uses it through `move_reports_to`.
-- `nearest_active_ancestor(member)` (M4): walks up from a member's manager to the first active person (at most 50 steps), holds that row `FOR SHARE` and returns it; raises if there is none. (No longer called since M6; kept unchanged.)
-- `move_reports_up(member)` (M4): moves every direct report of a member, whatever their status, to the nearest active person above that member (normally their own manager), through `place_under`, and returns how many moved. Refuses the owner. (No longer called since M6; kept unchanged.)
+- `nearest_active_ancestor`, `move_reports_up` (M4): DROPPED in M16, unused since M6.
 - `lock_chain(member)` (M6): walks up from a member to the owner, locking each row `FOR SHARE` before reading it. Returns depth, id, role, status, priority and manager, from the member (depth 0) to the owner. An unknown id gives no rows; a loop, or no owner within 50 steps, raises "The staff tree above this member is broken". The only source for authority decisions in member changes.
 - `move_reports_to(member, receiver)` (M6): moves every direct report of a member, whatever their status, to a receiver the caller chose from its locked chain, through `place_under`. Locks the reports in id order and returns how many moved. No permission checks. Used by `deactivate_member`. `change_member_role` does not use it, because a demotion moves only some reports; it runs its own short filtered loop over direct reports and calls `place_under` for each (the user's choice, Task 4).
 
@@ -133,7 +141,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 - `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
 - `private.lock_agency_on_membership_insert()` (M1): takes the agency lock on every membership insert, so containment either sees a new member or runs first.
 - `private.contain_agency(agency)` (M1): the operator's containment tool. Takes the agency lock, then deactivates every member, the owner included. Service role and SQL editor only. Since M10 it records `agency.contained` (operator), only when the agency exists; an unknown id still returns 0.
-- **READ COMMITTED is enforced in four places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), the member-change, client and (M15) staff profile functions through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data), and `erase_client` (M12; it re-reads the client after taking the agency lock). All raise a clear error.
+- **READ COMMITTED is enforced in four places**: `contain_agency` (otherwise it could miss a member added while it waited for the lock), `check_membership_structure` (otherwise the tree would be checked against an old snapshot), the member-change, client and (M15) staff profile functions, (M16) the platform-staff guard and (M17) `discharge_client` through `assert_read_committed` (otherwise the re-read of the actor after the lock would see old data), and `erase_client` (M12; it re-reads the client after taking the agency lock). All raise a clear error.
 - **The privileged path**: `auth.uid()` is null (service role, SQL editor, migrations). Authorisation checks step aside so an operator can always repair an agency; the structure rules still apply. Hand edits to the staff tree must take the agency lock first (see above), so they queue behind member changes instead of racing them. Since M6, the locked chain also fences such edits in code.
 
 ## 5. Audit events (who did what to whom)
@@ -233,6 +241,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 - `public.set_client_status(client, status)` (M12): same authority; any move between the three statuses. Records `client.status_changed`.
 - `public.change_client_responsible(client, new person)` (M12): the current and the new responsible person must both be in the caller's branch; the new one active and not a carer. Records `client.responsible_changed`.
 - `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator). Refuses an id that was already erased (added after review), so a reused id cannot be erased by a retry.
+- `private.discharge_client(client, request ref)` (M17): the operator's discharge for when nobody in the agency can act (for example after containment). Service role only, any agency (the user's decision, 2026-12-11), with a reference such as `DISCH-2027-001`. Takes the agency lock, refuses unknown and already-discharged clients, changes only the status, and records `client.operator_discharged` (operator). Does not trip the responsible-person rule, which fires only when the responsible person or agency changes.
 - Unknown clients, other agencies' clients and clients outside the caller's branch all get "You cannot change this client".
 
 ## 7. Staff profiles (working details about each staff member)
@@ -280,7 +289,7 @@ Rules, who can do what and the messages are in [staff-profiles.md](staff-profile
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-603 tests in 15 files (Task 7).
+655 tests in 19 files (Task 8).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -310,8 +319,8 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - D01–D15 demotions: to carer (all reports move, deactivated ones too), manager to coordinator (coordinators move, carers stay), admin to manager (admins and managers move), a manager with no reports, plus an admin promoting a manager to admin.
   - P01–P18 promotions: a carer moves to the nearest person who can manage them (not the owner), stays when their manager can manage the new role, an invited carer, coordinator to manager, manager to admin. A structure check after every change.
   - F01 no member has a deactivated manager.
-- `member_changes_isolation_test.sql` (4): the four member-change functions refuse REPEATABLE READ.
-- `role_change_isolation_test.sql` (1): `change_member_role` refuses REPEATABLE READ. A new file because the existing isolation files are not edited.
+- `member_changes_isolation_test.sql` (4): the four member-change functions refuse REPEATABLE READ. Message strings updated in Task 8 to the generic text (approved by the user).
+- `role_change_isolation_test.sql` (1): `change_member_role` refuses REPEATABLE READ. A new file because the existing isolation files are not edited. Message string updated in Task 8 to the generic text (approved by the user).
 - `audit_events_test.sql` (35): Agency A (owner, an admin, two manager branches, coordinators, carers, a deactivated coordinator), Agency X and a platform staff user, with planted `test.planted` events so later wiring does not change the results.
   - P01–P14 no API writes, `anon` and the service role cannot call `record_audit`, the service role can read but not insert, update, delete and truncate refused for `postgres`, RLS on.
   - C01–C09 every row rule: bad codes, source and actor mismatches, non-object and oversized `details`, an actor from another agency.
@@ -354,3 +363,7 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - D01–D02 a deactivated member's profile stays readable and unchanged.
   - K01–K04 every staff_profile event has exactly its catalogue keys; both actions occur; no digit in any event's details; `fields` holds only column codes.
   - G01–G02 the grants.
+- `cleanup_test.sql` (25): 01–04 the dropped helpers are gone and nothing mentions them, `move_reports_to` stays; 05–07 the generic message; 08–25 the platform-staff guard both ways on every path, normal changes still work, and the guards' grants.
+- `client_isolation_test.sql` (1): `set_client_status` refuses REPEATABLE READ with the generic message.
+- `platform_staff_isolation_test.sql` (2): a membership's login change and a platform-staff write refuse REPEATABLE READ with the generic message (added after review).
+- `operator_discharge_test.sql` (24): Agencies A, X and a contained Agency C. 01–04 grants; 05–11 refusals and no event; 12–19 a valid call changes only the status and writes exactly one event, other clients untouched; 20–21 from on hold; 22 a contained agency; 23–24 the responsible-person rule still holds.

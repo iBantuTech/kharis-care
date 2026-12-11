@@ -25,6 +25,7 @@ S5. Priority: carers NULL; everyone else `manager.priority + 1`.
 S6. No cycles. S4 and S5 together make cycles impossible because priority strictly increases going down. Prove it with a test.
 S7. A rule that must hold across rows (S3 to S5) is enforced with a DEFERRABLE `INITIALLY DEFERRED` constraint trigger, so a later task can rewrite a whole subtree in one transaction.
 S8. The tree is at most 50 levels deep. A member's level is their priority, or their manager's priority + 1 for a carer, and it may not exceed 50. `add_member` and `reassign_member` fail with a clear message at the limit, and so do `reactivate_member` and `change_member_role` (safety nets: reactivation only moves a member up, and a role change only keeps or raises a member's level), so `my_team()` never cuts anyone off.
+S9. A platform-staff login is never also a member of an agency, in either direction: a membership cannot be given to a login in `private.platform_staff` ("A platform staff login cannot be a member of an agency"), and a login with any membership, deactivated included, cannot be made platform staff ("A member of an agency cannot be made platform staff"). Enforced at once (not at commit) by a trigger on each side, which first takes a lock on the login so the two cannot both pass. Why: such a login would otherwise see that agency's staff, audit events and clients as a member (Task 8, approved by the user on 2026-12-11).
 
 ## Who can ADD a member (through `public.add_member`, never by a direct insert)
 
@@ -74,7 +75,7 @@ The new member is managed by the actor, gets priority actor + 1 (NULL for a care
 
 ## Operator and fencing
 
-- The privileged path (service role, SQL editor, migrations) can repair anything, but S1 to S7 still apply to it.
+- The privileged path (service role, SQL editor, migrations) can repair anything, but the structure rules (S1 to S9) still apply to it.
 - An operator editing the staff tree by hand (managed_by, role, status or priority) takes the agency lock first, in the same transaction: `select pg_advisory_xact_lock(hashtextextended('<agency uuid>'::uuid::text, 0));` (the `::uuid::text` writes the id the same way the functions do, so both use the same lock). Member changes hold that lock while they check who may act and choose who receives a team, so a repair then waits for them instead of changing the chain mid-way.
 - The locked chain (Task 3): every member-change function takes its authority decisions from `private.lock_chain`. It walks up from the member to the owner, locking each row `FOR SHARE` as it goes, so it reads the latest committed version of each row.
   - Which decisions: is the actor above the target, who receives a team (or, for a role change, the promoted member or the demoted member's reports), and (for reassign) is the new manager in the actor's branch and outside the member's team.
