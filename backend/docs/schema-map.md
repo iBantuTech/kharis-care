@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions), **M16** = migration 16 (cleanup: helpers, message, platform-staff guard), **M17** = migration 17 (operator discharge).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions), **M16** = migration 16 (cleanup: helpers, message, platform-staff guard), **M17** = migration 17 (operator discharge), **M18** = migration 18 (sync probe), **M19** = migration 19 (sync probe writer fence).
 
 ## 1. Migrations
 
@@ -25,6 +25,8 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261210222113_staff_profile_functions.sql` (M15): `update_staff_phone` and `update_staff_hours`. No existing function changed.
 - `20261211081244_cleanup_helpers_and_guard.sql` (M16): drops `nearest_active_ancestor` and `move_reports_up`; a generic `assert_read_committed` message; the platform-staff guard (two triggers). No table or column changed.
 - `20261211082117_operator_discharge_client.sql` (M17): the operator's `discharge_client`. No existing function changed.
+- `20261211103500_sync_probe.sql` (M18): the throwaway `sync_probe` table, `current_membership_id`, the append-only triggers, the policies and grants, and the `powersync` publication (only `sync_probe` and `memberships`). Rules in [sync-probe.md](sync-probe.md).
+- `20261211134509_sync_probe_writer_fence.sql` (M19): the writer fence on `sync_probe` inserts (added after review). No table, column, policy or grant changed.
 
 ## 2. Tenancy (who belongs where)
 
@@ -51,6 +53,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `current_agency_id()` (M1): the caller's agency, only if their membership is active. Used by every policy.
 - `current_app_role()` (M1): the caller's role, only if active. The role always comes from `memberships`, never from the token.
 - `is_platform_staff()` (M1): whether the caller is in `private.platform_staff`.
+- `current_membership_id()` (M18): the caller's membership id, only if active. Used by the `sync_probe` policies.
 
 ### Housekeeping triggers
 
@@ -135,7 +138,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 ## 4. Fencing and containment
 
 - **The agency lock**: `pg_advisory_xact_lock(hashtextextended(agency_id::text, 0))`. Every write by a signed-in user takes it before any row lock, so writes in one agency and operator containment queue in the same order and cannot deadlock. Only active non-carer staff take it, so a carer or deactivated member cannot stall an agency.
-- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, and since M12 `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible`, which lock the client `FOR UPDATE` instead of a member, and since M15 `update_staff_phone` and `update_staff_hours`, which hold the member `FOR SHARE` and lock the profile row `FOR UPDATE`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. Two exceptions, both carers acting on themselves: a carer renaming themselves (no lock, a single update that only matches while they are still active), and since M15 a carer setting their own phone (no agency lock; their own membership row is held `FOR SHARE` only while they are still active, then the profile is written).
+- **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, and since M12 `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible`, which lock the client `FOR UPDATE` instead of a member, and since M15 `update_staff_phone` and `update_staff_hours`, which hold the member `FOR SHARE` and lock the profile row `FOR UPDATE`, and since M19 inserts into `sync_probe` (a trigger, not a function)): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. Two exceptions, both carers acting on themselves: a carer renaming themselves (no lock, a single update that only matches while they are still active), and since M15 a carer setting their own phone (no agency lock; their own membership row is held `FOR SHARE` only while they are still active, then the profile is written).
 - **The locked chain** (M6): every member change takes its authority decisions from `lock_chain`, so an operator's hand edit to a row in the chain either finishes first and is seen, or waits. Reassign locks the member's chain, then the new manager's. The new manager is locked with the agency filter before their chain is walked, so no row of another agency is ever locked.
 - `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
 - `private.recheck_admin_authority()` (M1): row trigger on the same three tables. After the row lock, rechecks the actor is still an active admin; fails with "Your admin access changed while this request was running".
@@ -285,11 +288,54 @@ Rules, who can do what and the messages are in [staff-profiles.md](staff-profile
 - `public.update_staff_hours(member, contracted, limit)` (M15): an active manager or admin, for someone strictly below them in the locked chain; the owner alone may also set their own (the user's decision, 2026-12-11). Coordinators and carers never. The member must be active. Both values replaced together; null clears. Records `staff_profile.hours_updated` (`fields`).
 - Both create the profile row the first time something is set, write no event when nothing changes, and never delete a profile. Unknown members, other agencies and anyone outside the caller's branch get "You cannot change this member".
 
-## 8. Tests
+## 8. Sync probe (throwaway, Task 9)
+
+Purpose, the publication rule, the hosted PowerSync setup and how to remove it after G1 are in [sync-probe.md](sync-probe.md).
+
+### Table
+
+- `public.sync_probe` (M18): one short note a member typed on their phone. Exists only to prove sync; dropped after G1.
+  - `id` (primary key): made on the phone, so a repeated upload can never create a second row.
+  - `agency_id`: the tenant wall. An agency with notes cannot be deleted.
+  - `membership_id`: who wrote it.
+  - `note`: the note itself.
+  - `corrects`: a correction points at the row it corrects (append-only; rows are never edited).
+  - `device_created_at`: when the phone made it (may be long before upload).
+  - `created_at`: when the server stored it; the phone cannot set it.
+
+### Row rules
+
+- `sync_probe_agency_id_id_key` (unique `(agency_id, id)`): lets a correction point only inside the same agency.
+- `sync_probe_membership_same_agency_fkey`: the writer is a member of the same agency (composite foreign key).
+- `sync_probe_corrects_same_agency_fkey`: a correction points at a row of the same agency (composite foreign key).
+- `sync_probe_note_check`: at least one character that is not a space, at most 200.
+- `sync_probe_not_own_correction_check`: a row cannot correct itself.
+
+### Index
+
+- `sync_probe_membership_idx` (agency, membership): "my notes", the sync stream's lookup, and the membership link.
+
+### Triggers
+
+- `sync_probe_immutable()` with triggers `sync_probe_no_update_delete` (row) and `sync_probe_no_truncate` (statement): any update, delete or truncate fails with "Sync probe rows cannot be changed or deleted", on every path, `postgres` and the service role included. Does not block `drop table`.
+- `sync_probe_fence_writer()` with trigger `sync_probe_fence_writer` (M19, before each insert): fences a signed-in writer adding a row as themselves. Non-carers take the agency lock, carers don't. Then their own membership is re-read and held `FOR SHARE`, failing with "Your access changed while this request was running". It refuses anyone else itself: no membership ("You are not a member of an agency"), not active ("Your access changed while this request was running"), or a row that is not their own ("You can only add notes as yourself, in your own agency"); the policy stays as a second wall. The privileged path is not fenced.
+
+### Protection
+
+- `sync_probe_read` (policy): an active member sees their own rows; an active coordinator, manager or admin sees all of the agency's rows. Deactivated members, other agencies, platform staff and `anon` see nothing.
+- `sync_probe_insert` (policy): an active member adds rows only for their own agency and their own membership.
+- Grants: `authenticated` may read and add (column grants; not `created_at`), never update or delete. `anon` has nothing. `service_role` may read only.
+- The one table signed-in users may insert into directly: PowerSync uploads the phone's queued writes through the API as the signed-in user, so RLS checks them. Inserts are fenced by `sync_probe_fence_writer` (M19).
+
+### Publication
+
+- `powersync` (M18): only `sync_probe` and `memberships`. PowerSync reads every change of every table in it, so adding a table is a decision for the user. `memberships` is there for the sync stream's lookup and is never sent to a phone. Rule in [sync-probe.md](sync-probe.md).
+
+## 9. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-655 tests in 19 files (Task 8).
+715 tests in 20 files (Task 9).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -367,3 +413,10 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
 - `client_isolation_test.sql` (1): `set_client_status` refuses REPEATABLE READ with the generic message.
 - `platform_staff_isolation_test.sql` (2): a membership's login change and a platform-staff write refuse REPEATABLE READ with the generic message (added after review).
 - `operator_discharge_test.sql` (24): Agencies A, X and a contained Agency C. 01–04 grants; 05–11 refusals and no event; 12–19 a valid call changes only the status and writes exactly one event, other clients untouched; 20–21 from on hold; 22 a contained agency; 23–24 the responsible-person rule still holds.
+- `sync_probe_test.sql` (60): Agency A (owner, manager, coordinator, two carers, a carer deactivated on the operator path), Agency B (owner, carer) and a platform staff user; fixture rows inserted on the operator path.
+  - H01–H05 `current_membership_id`: own id while active, nothing for a deactivated member or platform staff, the grants.
+  - P01–P15 protection: RLS on, the column grants, no update, delete or truncate for anyone (the trigger stops `postgres`), the service role reads only, `anon` cannot add.
+  - V01–V10 who sees what: owner, manager and coordinator see the whole agency; carers only their own; deactivated members, the other agency's rows, platform staff and `anon` nothing.
+  - I01–I22 adding rows: own rows accepted; another member's id, another agency, a coordinator writing for a carer, deactivated members and platform staff refused; blank and 201-character notes refused, 200 accepted; `created_at` not settable; a repeated id fails with `23505` and makes no second row; corrections only within the agency, never to a missing row or itself.
+  - F01–F06 the writer fence: before each insert, security definer, not callable, coordinator and owner still add, the privileged path not fenced. The race itself needs two connections and is not covered by any test in the repository yet; the planned two-connection concurrency check script (a later task) should cover it.
+  - B01–B02 the publication lists only `memberships` and `sync_probe` and is not "all tables".

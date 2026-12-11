@@ -1,0 +1,84 @@
+# Sync probe: the throwaway table that proves sync, and how sync is set up
+
+Status: designed by the user and the planner for Task 9 (Phase 0). The table, the helper, the restricted publication and the Sync Streams config were approved by the user on 2026-12-11. Do not change a rule here without the user's agreement.
+
+Built in migration 18 (`20261211103500_sync_probe.sql`) and migration 19 (`20261211134509_sync_probe_writer_fence.sql`), the writer fence. Tests: `supabase/tests/database/sync_probe_test.sql`. Sync config: `backend/powersync/sync-rules.yaml`.
+
+## Purpose
+
+`public.sync_probe` exists **only** to prove that PowerSync can carry rows from the phone to Postgres and back, offline included, before any real care table is built. Each row is one short note a member typed on their phone. It holds fake data only and is **dropped after G1** (see "Removing it after G1").
+
+## The table in brief
+
+The full column list, keys, checks and index are in [schema-map.md](schema-map.md), section 8. In short:
+
+- `id` is made **on the phone**, so uploading the same note twice can never create a second row.
+- `agency_id` is the tenant wall; `membership_id` is the writer, linked with `agency_id` to a membership of the same agency.
+- `note` is 1 to 200 characters, not blank.
+- `corrects` lets a correction point at an earlier row of the same agency. Rows are never edited.
+- `device_created_at` is when the phone made the note; `created_at` is when the server stored it (the phone cannot set it).
+- **Append-only:** a trigger refuses update, delete and truncate on every path, `postgres` and the service role included. It does not block dropping the table.
+
+## Who can read and write
+
+| Who | Read | Add |
+|---|---|---|
+| An active member | their own rows | rows for their own agency and their own membership only |
+| An active coordinator, manager or admin | all of their agency's rows | the same as above (only as themselves) |
+| Deactivated members, other agencies, platform staff, `anon` | nothing | nothing |
+| Service role | everything | nothing |
+| Anyone | | no update or delete, ever |
+
+Why signed-in users may insert directly here, unlike every other table: PowerSync uploads the phone's queued writes through the Supabase API **as the signed-in user**, so RLS is what checks them. Inserts are fenced like every other write (migration 19, after review). An active coordinator, manager or admin takes the agency lock. A carer does not. Then the writer's own membership is re-read and held until the insert commits, so a deactivation or containment at the same moment either comes first, and the insert is refused, or waits for it.
+
+The helper `private.current_membership_id()` returns the caller's membership id only while that membership is active. The policies use it.
+
+## The publication rule
+
+The publication `powersync` lists **only** `sync_probe` and `memberships`.
+
+- The PowerSync service reads **every row and every change** of every table in the publication, whether a sync stream uses it or not. Adding a table to it is a decision for the user, never a quiet change. Audit events, staff profiles, government ID and similar tables must never be in it.
+- `memberships` is in it only because the sync stream looks up the user's active membership. It is **never** sent to a phone. Because it is replicated, a deactivation stops that member's sync.
+- Known trade-off (fake data only for now): PowerSync's service sees every `memberships` column, `full_name` included. Decide before real data whether to limit the publication's columns.
+- Check it with:
+
+  ```sql
+  select pubname, puballtables,
+         (select string_agg(schemaname || '.' || tablename, ', ' order by tablename)
+            from pg_publication_tables t where t.pubname = p.pubname) as tables
+    from pg_publication p order by pubname;
+  ```
+
+  Expected: `powersync`, `false`, `public.memberships, public.sync_probe`; `supabase_realtime`, `false`, no tables.
+
+## The sync stream
+
+`backend/powersync/sync-rules.yaml` is the master copy. It uses **Sync Streams** (edition 3), which the PowerSync docs recommend for new projects; Sync Rules are deprecated. The file name keeps "sync-rules" from the task brief.
+
+One stream, `my_sync_probe`, switched on for every signed-in user: it sends a user only their own `sync_probe` rows, and only while their membership is active. Change the file in the repo first, then paste it into the PowerSync dashboard, validate and deploy.
+
+## How the hosted side was set up (2026-12-11)
+
+No secrets are recorded here or anywhere in the repo. Passwords were typed only into the dashboards.
+
+1. **Push.** Migrations 1 to 18 were pushed to `kharis-care-dev` with `npx supabase db push --remote`, after `npx supabase migration list --remote` and `npx supabase db push --dry-run --remote` were checked. With CLI 3.5.0 the commands target the **local** stack unless `--remote` is given. The project had been paused; after a restore, PostgREST and Auth took a few minutes to become healthy.
+2. **PowerSync's database login.** `powersync_role` was created in the Supabase SQL editor (not a migration, because it has a password): `replication`, `bypassrls`, `login`, and `select` on `public.sync_probe` and `public.memberships` only. The snippet holding the password was deleted afterwards. It exists only on the hosted project, not locally.
+3. **PowerSync instance.** PowerSync project `kharis-care-dev`, with a **Development** instance only (no production database exists yet), region **EU**. Connected with "Connect Postgres Manually" (not the guided Supabase setup, which could create its own publication or role): the direct host `db.<project ref>.supabase.co`, port 5432, database `postgres`, user `powersync_role`, SSL `verify-full` (no certificate upload was needed).
+4. **Client auth.** "Use Supabase Auth" on, "Development tokens" off, the legacy JWT secret left empty. The Supabase project signs tokens with an **ECC (P-256)** key, which PowerSync checks without any secret.
+5. **Sync Streams.** The file above was validated and deployed.
+6. **Test data.** Three logins created in Authentication > Users with auto-confirm: `owner.a@test.local`, `carer.a@test.local`, `owner.b@test.local`. "Allow new users to sign up" is off. A one-off script in `notes/` (gitignored) created "Test Agency A" (Owner A, Carer A under Owner A, added through `add_member`) and "Test Agency B" (Owner B).
+
+## Removing it after G1
+
+In this order:
+
+1. Remove the `my_sync_probe` stream from `backend/powersync/sync-rules.yaml`, then deploy the change in the PowerSync dashboard. Otherwise PowerSync errors on the missing table.
+2. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user).
+3. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
+4. Remove the app code that uses the table.
+
+## Status
+
+- Done: the table, its tests (715 tests in 20 files pass), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
+- Migration 19 is applied locally; it is pushed to hosted after merge, with the same `--remote` dry-run check.
+- Next: the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo).

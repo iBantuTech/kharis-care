@@ -1,0 +1,28 @@
+# Kharis Care: PowerSync sync config (Task 9, Phase 0).
+#
+# The file name says "sync-rules" (from the task brief), but the contents use
+# SYNC STREAMS, which the PowerSync docs recommend for new projects (Sync Rules
+# are deprecated). This file is the master copy: paste it into the PowerSync
+# dashboard (Sync Streams editor), validate, then deploy. No secrets here.
+#
+# What it does: every signed-in user receives only their OWN sync_probe rows,
+# and only while their membership is active. memberships is read for the
+# lookup but is never sent to the phone. Another agency can never match.
+#
+# auth.user_id() is the "sub" of the Supabase access token, which equals
+# memberships.user_id. The lookup needs memberships in the "powersync"
+# publication (migration 18), so a deactivation also stops the sync.
+
+config:
+  edition: 3
+
+streams:
+  my_sync_probe:
+    # Switched on for every connected user; the app does not subscribe by hand.
+    auto_subscribe: true
+    query: |
+      SELECT * FROM sync_probe
+      WHERE membership_id IN (
+        SELECT id FROM memberships
+        WHERE user_id = auth.user_id() AND status = 'active'
+      )
