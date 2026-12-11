@@ -2,7 +2,7 @@
 
 Status: designed by the user and the planner for Task 9 (Phase 0). The table, the helper, the restricted publication and the Sync Streams config were approved by the user on 2026-12-11. Do not change a rule here without the user's agreement.
 
-Built in migration 18 (`20261211103500_sync_probe.sql`). Tests: `supabase/tests/database/sync_probe_test.sql`. Sync config: `backend/powersync/sync-rules.yaml`.
+Built in migration 18 (`20261211103500_sync_probe.sql`) and migration 19 (`20261211134509_sync_probe_writer_fence.sql`), the writer fence. Tests: `supabase/tests/database/sync_probe_test.sql`. Sync config: `backend/powersync/sync-rules.yaml`.
 
 ## Purpose
 
@@ -29,7 +29,7 @@ The full column list, keys, checks and index are in [schema-map.md](schema-map.m
 | Service role | everything | nothing |
 | Anyone | | no update or delete, ever |
 
-Why signed-in users may insert directly here, unlike every other table: PowerSync uploads the phone's queued writes through the Supabase API **as the signed-in user**, so RLS is what checks them. Inserts take no agency lock (a carer must never stall an agency).
+Why signed-in users may insert directly here, unlike every other table: PowerSync uploads the phone's queued writes through the Supabase API **as the signed-in user**, so RLS is what checks them. Inserts are fenced like every other write (migration 19, after review). An active coordinator, manager or admin takes the agency lock. A carer does not. Then the writer's own membership is re-read and held until the insert commits, so a deactivation or containment at the same moment either comes first, and the insert is refused, or waits for it.
 
 The helper `private.current_membership_id()` returns the caller's membership id only while that membership is active. The policies use it.
 
@@ -73,11 +73,12 @@ No secrets are recorded here or anywhere in the repo. Passwords were typed only 
 In this order:
 
 1. Remove the `my_sync_probe` stream from `backend/powersync/sync-rules.yaml`, then deploy the change in the PowerSync dashboard. Otherwise PowerSync errors on the missing table.
-2. A new migration drops `public.sync_probe` and `private.sync_probe_immutable()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user).
+2. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user).
 3. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
 4. Remove the app code that uses the table.
 
 ## Status
 
-- Done: the table, its tests (709 tests in 20 files pass), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
+- Done: the table, its tests (715 tests in 20 files pass), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
+- Migration 19 is applied locally; it is pushed to hosted after merge, with the same `--remote` dry-run check.
 - Next: the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo).

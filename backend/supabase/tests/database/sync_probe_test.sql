@@ -1,9 +1,10 @@
 -- Task 9: the throwaway sync_probe table (migration 18): the helper, protection,
--- who sees what, who may add what, and the restricted powersync publication.
+-- who sees what, who may add what, and the restricted powersync publication;
+-- and the writer fence on inserts (migration 19).
 -- Docs: backend/docs/sync-probe.md. Fake data only (@test.local). Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(54);
+select plan(60);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -353,6 +354,38 @@ select ok(pg_temp.exec_as('authenticated', pg_temp.u('k1'),
   'I21 a row cannot correct itself');
 select ok((select created_at = now() from public.sync_probe where id = pg_temp.u('new-k1')),
   'I22 created_at is set by the server');
+
+-- ===== F01-F06: the writer fence (migration 19) =====
+-- The race itself (a deactivation at the same moment as an insert) needs two
+-- connections; it belongs to the two-connection concurrency check script.
+-- Refusals stay with the insert policy: I03-I08 above are unchanged.
+select ok(exists (select 1 from information_schema.triggers t
+                   where t.event_object_schema = 'public'
+                     and t.event_object_table = 'sync_probe'
+                     and t.trigger_name = 'sync_probe_fence_writer'
+                     and t.action_timing = 'BEFORE'
+                     and t.event_manipulation = 'INSERT'
+                     and t.action_orientation = 'ROW'),
+  'F01 the fence trigger runs before each insert on sync_probe');
+select ok((select p.prosecdef and 'search_path=""' = any(p.proconfig)
+             from pg_proc p
+            where p.oid = 'private.sync_probe_fence_writer()'::regprocedure),
+  'F02 the fence function is security definer with an empty search path');
+select ok(not has_function_privilege('anon', 'private.sync_probe_fence_writer()', 'execute')
+      and not has_function_privilege('authenticated', 'private.sync_probe_fence_writer()', 'execute'),
+  'F03 nobody can call the fence function through the API');
+select is(pg_temp.exec_as('authenticated', pg_temp.u('co'),
+    pg_temp.ins(pg_temp.u('fence-co'), pg_temp.u('agencyA'), pg_temp.mid('co'), 'from a coordinator')),
+  'ok:1',
+  'F04 a coordinator (agency lock path) still adds their own row');
+select is(pg_temp.exec_as('authenticated', pg_temp.u('a'),
+    pg_temp.ins(pg_temp.u('fence-a'), pg_temp.u('agencyA'), pg_temp.mid('a'), 'from the owner')),
+  'ok:1',
+  'F05 the owner (agency lock path) still adds their own row');
+select is(pg_temp.try(pg_temp.ins(pg_temp.u('fence-op'), pg_temp.u('agencyA'), pg_temp.mid('kd'),
+                                  'operator repair')),
+  'ok',
+  'F06 the privileged path is not fenced (an operator can add a row for a deactivated member)');
 
 -- ===== B01-B02: the publication =====
 select is((select array_agg(t.schemaname || '.' || t.tablename order by t.tablename)
