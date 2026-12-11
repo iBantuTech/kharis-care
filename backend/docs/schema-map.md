@@ -61,7 +61,8 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 ### Platform-staff guard (M16; every path, the privileged one included)
 
 - `guard_membership_not_platform_staff()` with trigger `memberships_platform_staff_guard` (before insert, or a change of `user_id`, on `memberships`): "A platform staff login cannot be a member of an agency".
-- `guard_platform_staff_not_member()` with trigger `platform_staff_member_guard` (the same events on `platform_staff`): "A member of an agency cannot be made platform staff". Any membership counts, deactivated ones too. Requires READ COMMITTED.
+- `guard_platform_staff_not_member()` with trigger `platform_staff_member_guard` (the same events on `platform_staff`): "A member of an agency cannot be made platform staff". Any membership counts, deactivated ones too.
+- Requires READ COMMITTED: the platform-staff side always, the membership side on a `user_id` change (inserts are refused at commit by the structure check). Migration 16 itself aborts if any login is already on both sides (added after review).
 - Both take a lock on the login first (key `'platform-staff:' + login id`, never the same as an agency lock), so the two sides cannot both pass at once. Why: a platform-staff login that was also a member would see that agency's staff, audit events and clients as a member.
 
 ### Policies (row-level security is on for every table)
@@ -288,7 +289,7 @@ Rules, who can do what and the messages are in [staff-profiles.md](staff-profile
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-653 tests in 18 files (Task 8).
+655 tests in 19 files (Task 8).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -364,4 +365,5 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - G01–G02 the grants.
 - `cleanup_test.sql` (25): 01–04 the dropped helpers are gone and nothing mentions them, `move_reports_to` stays; 05–07 the generic message; 08–25 the platform-staff guard both ways on every path, normal changes still work, and the guards' grants.
 - `client_isolation_test.sql` (1): `set_client_status` refuses REPEATABLE READ with the generic message.
+- `platform_staff_isolation_test.sql` (2): a membership's login change and a platform-staff write refuse REPEATABLE READ with the generic message (added after review).
 - `operator_discharge_test.sql` (24): Agencies A, X and a contained Agency C. 01–04 grants; 05–11 refusals and no event; 12–19 a valid call changes only the status and writes exactly one event, other clients untouched; 20–21 from on hold; 22 a contained agency; 23–24 the responsible-person rule still holds.

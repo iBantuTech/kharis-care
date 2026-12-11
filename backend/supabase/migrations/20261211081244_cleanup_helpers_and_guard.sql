@@ -41,15 +41,24 @@ end $$;
 --    cannot both pass: the second waits, then sees the first and is refused.
 --    On memberships the agency lock (trigger memberships_00_...) is taken
 --    first, then this one: the same order every time.
---    The membership side needs READ COMMITTED for that fresh look, and the
---    structure check already refuses anything else at commit. The
---    platform-staff side has no such check, so it asks for it here.
+--    That fresh look needs READ COMMITTED on both sides.
+--    - Membership inserts: the deferred structure check
+--      (memberships_structure) fires on every insert and refuses anything
+--      else at commit, so an overlap cannot be committed. The guard does not
+--      ask again, so the structure check's own message stays as it is.
+--    - Membership updates of user_id: the structure check does not fire for
+--      that column, so the guard asks for READ COMMITTED itself (added after
+--      review).
+--    - Platform-staff writes: no other check covers them, so the guard asks.
 
 -- 3a. On memberships: a platform-staff login cannot be given a membership.
 create function private.guard_membership_not_platform_staff()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
 begin
+  if tg_op = 'UPDATE' then
+    perform private.assert_read_committed();
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('platform-staff:' || new.user_id::text, 0));
   if exists (select 1 from private.platform_staff ps where ps.user_id = new.user_id) then
     raise exception 'A platform staff login cannot be a member of an agency';
@@ -79,5 +88,18 @@ revoke all on function private.guard_platform_staff_not_member() from public, an
 create trigger platform_staff_member_guard
   before insert or update of user_id on private.platform_staff
   for each row execute function private.guard_platform_staff_not_member();
+
+-- 3c. The triggers guard new writes only, so prove no login already breaks
+--     the rule; otherwise the whole migration rolls back (added after review).
+do $$
+declare n integer;
+begin
+  select count(*) into n
+    from public.memberships m
+    join private.platform_staff ps on ps.user_id = m.user_id;
+  if n > 0 then
+    raise exception 'Migration 16: % login(s) are both platform staff and agency members. Remove one side for each before applying this migration.', n;
+  end if;
+end $$;
 
 commit;
