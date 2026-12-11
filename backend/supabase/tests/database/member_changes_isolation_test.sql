@@ -13,20 +13,20 @@ end $$;
 
 select throws_ok(
   $$select public.rename_member('00000000-0000-4000-8000-000000000000'::uuid, 'x')$$,
-  'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
+  'P0001', 'This request must run under READ COMMITTED, not repeatable read',
   '01 rename_member refuses to run under REPEATABLE READ');
 select throws_ok(
   $$select public.deactivate_member('00000000-0000-4000-8000-000000000000'::uuid)$$,
-  'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
+  'P0001', 'This request must run under READ COMMITTED, not repeatable read',
   '02 deactivate_member refuses to run under REPEATABLE READ');
 select throws_ok(
   $$select public.reactivate_member('00000000-0000-4000-8000-000000000000'::uuid)$$,
-  'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
+  'P0001', 'This request must run under READ COMMITTED, not repeatable read',
   '03 reactivate_member refuses to run under REPEATABLE READ');
 select throws_ok(
   $$select public.reassign_member('00000000-0000-4000-8000-000000000000'::uuid,
                                   '00000000-0000-4000-8000-000000000000'::uuid)$$,
-  'P0001', 'Changes to the staff tree must run under READ COMMITTED, not repeatable read',
+  'P0001', 'This request must run under READ COMMITTED, not repeatable read',
   '04 reassign_member refuses to run under REPEATABLE READ');
 
 select * from finish();

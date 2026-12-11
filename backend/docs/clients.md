@@ -78,7 +78,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 
 ## Audit events
 
-`client.added`, `client.updated`, `client.status_changed`, `client.responsible_changed` and `client.erased`. Ids and codes only: never a name, address or date of birth (`client.updated` lists changed column names, never values). Details in [audit-events.md](audit-events.md).
+`client.added`, `client.updated`, `client.status_changed`, `client.responsible_changed`, `client.operator_discharged` and `client.erased`. Ids and codes only: never a name, address or date of birth (`client.updated` lists changed column names, never values). Details in [audit-events.md](audit-events.md).
 
 ## Erasure (operators only)
 
@@ -92,12 +92,9 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 2. The data-protection adviser decides whether the record may be erased. Keep their decision with the letter.
 3. The client must be discharged first. The function refuses any other status.
    - Normally this is done in the app, by the client's responsible person or someone above them (`set_client_status`), which records `client.status_changed`.
-   - If nobody in the agency can act (for example after `contain_agency`), the operator discharges the client in the SQL editor, in one transaction, taking the agency lock first:
-     `begin;`
-     `select pg_advisory_xact_lock(hashtextextended('<agency uuid>'::uuid::text, 0));`
-     `update public.clients set status = 'discharged' where id = '<client id>';`
-     `commit;`
-     This writes no `client.status_changed` event; the letter and the adviser's decision are the record (decided by the user on 2026-12-10). Use it only when the app route is impossible.
+   - If nobody in the agency can act (for example after `contain_agency`), the operator runs, in the SQL editor or with the service role:
+     `select private.discharge_client('<client id>', 'DISCH-2027-001');`
+     It takes the agency lock itself, refuses an unknown or already-discharged client, changes only the status, and records `client.operator_discharged` (operator, no actor, `from_status` and the reference). The reference points at the operator's written record of why (capital letters, digits and hyphens, 3 to 40 characters; never a name). It works for a client of any agency, but use it only when the app route is impossible (decided by the user on 2026-12-11). It must run under READ COMMITTED (the default).
 4. In the SQL editor (or with the service role), run:
    `select private.erase_client('<client id>', 'ERASE-2027-001');`
    It must run under READ COMMITTED (the default).
@@ -119,7 +116,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 - The service role keeps select, insert and update for operator repairs, but cannot delete or truncate, so the paper trail cannot be skipped through the API (decided by the user on 2026-12-10). The SQL editor (as `postgres`) still can delete: operators must always use `erase_client` instead.
 - The commit-time rule (`clients_responsible` on clients, `memberships_client_responsible` on memberships).
 - The id never changes: `clients_id_immutable` refuses it on every path, the service role and the SQL editor included ("A client's id cannot be changed").
-- **Operators editing clients by hand** (a repair in the SQL editor, a discharge in a contained agency) take the agency lock first, in the same transaction: `select pg_advisory_xact_lock(hashtextextended('<agency uuid>'::uuid::text, 0));`. Member changes and the client functions hold that lock while they move clients, so a repair then waits for them instead of racing them (without it, Postgres may cancel one of the two, and it must be run again).
+- **Operators editing clients by hand** (a repair in the SQL editor) take the agency lock first, in the same transaction: `select pg_advisory_xact_lock(hashtextextended('<agency uuid>'::uuid::text, 0));`. Member changes and the client functions hold that lock while they move clients, so a repair then waits for them instead of racing them (without it, Postgres may cancel one of the two, and it must be run again).
 
 ## Not built yet
 
@@ -130,3 +127,5 @@ Medical details, key-safe codes, NHS number, next of kin, care plans, family acc
 - `clients_test.sql` (50): the table's protection (the permanent id included), row checks, the commit-time rule, and who sees what.
 - `client_functions_test.sql` (82): the four functions and erasure, their refusals, events and grants.
 - `client_follow_test.sql` (19): clients follow their responsible person, the safety net, containment, and the unchanged grants of the two replaced functions.
+- `operator_discharge_test.sql` (24): the operator's discharge: who may run it, its refusals, that only the status changes, its one event, and the responsible-person rule afterwards, a contained agency included.
+- `client_isolation_test.sql` (1): `set_client_status` refuses to run outside READ COMMITTED, with the generic message.
