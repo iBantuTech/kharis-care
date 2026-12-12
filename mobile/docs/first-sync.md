@@ -18,7 +18,7 @@ All in `mobile/src/`.
 | `lib/identity.ts` | Looks up the user's active membership and agency online, and keeps a copy (ids only). Decides who may sign in while unsent notes are on the phone. |
 | `lib/powersync/schema.ts` | The phone's local `sync_probe` table, matching the server's columns. |
 | `lib/powersync/connector.ts` | Gives PowerSync the user's token, and uploads waiting notes to Supabase. Holds the probe-only upload policy. |
-| `lib/powersync/database.ts` | Opens the local database, starts and stops sync, reads the upload queue, and clears the phone (refusing while notes wait). |
+| `lib/powersync/database.ts` | Opens the local database, starts and stops sync, saves notes (the only writer, behind the save gate), reads the upload queue, and clears the phone (refusing while notes wait). |
 | `components/sign-in.tsx` | The sign-in screen: email, password, "Show password", plain error messages. |
 | `app/_layout.tsx` | The root. Reacts to sign-in and sign-out, runs the identity check, starts sync, shows the "Getting things ready…" and "Signing out…" screen. |
 | `app/index.tsx` | "My notes": the sync status box, adding a note, the list with labels, sign-out. |
@@ -51,6 +51,8 @@ Each user receives **only their own notes**, even owners and managers. The datab
 - Sign-out is disabled while any note waits to upload, and the screen says why.
 - Clearing the phone refuses while notes wait, whatever asks for it.
 - If a session ends by itself while notes wait, the notes and the identity copy stay. Only the same user may sign in on that phone until they upload. Anyone else sees: "This phone holds notes from another user that have not uploaded yet."
+- Saving is paused (the save gate in `database.ts`) while the queue is counted for sign-out or clearing, so no note can be saved between the check and the clear.
+- Sign-out is for this phone only (`scope: 'local'`). Other devices with the same login stay signed in.
 
 **Logging:** never tokens, passwords, sessions or note text. Error codes only.
 
@@ -104,6 +106,7 @@ Results on 2026-12-12: every step passed. Upload after reconnecting took about 8
 
 - **Offline-safe identity.** The first sign-in must be online. The real app needs a better design.
 - **Rejected-records queue** for real care records (see section 4).
+- **A refused note briefly looks uploaded.** It leaves the queue, so for a few seconds it shows "Uploaded, waiting for confirmation" and sign-out is allowed, until the next sync removes it. Accepted for the probe (decision C); the rejected-records queue fixes this for real records.
 - **Deactivated user with unsent notes.** Their notes can never upload, and the phone stays locked to them. The real app needs a manager-side way out.
 - **Own rows only.** Managers do not receive staff notes on the phone. Decide what the real streams send to whom.
 - **Phone clocks drift.** The demo phone ran about 2 seconds ahead of the server. Trust the server's `created_at` for order.

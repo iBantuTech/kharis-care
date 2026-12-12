@@ -10,7 +10,7 @@
 // decision, 2026-12-12), so unsent notes can never be wiped by signing out.
 // Nothing on this screen is logged.
 
-import { usePowerSync, useQuery, useStatus } from '@powersync/react-native';
+import { useQuery, useStatus } from '@powersync/react-native';
 import { useEffect, useState } from 'react';
 import {
   FlatList,
@@ -25,7 +25,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { getCachedIdentity, type Identity } from '@/lib/identity';
-import { queuedNoteIds, waitingUploadCount } from '@/lib/powersync/database';
+import {
+  prepareSignOut,
+  queuedNoteIds,
+  SavingClosedError,
+  saveNote,
+  startSync,
+  waitingUploadCount,
+} from '@/lib/powersync/database';
 import type { SyncProbeRow } from '@/lib/powersync/schema';
 import { supabase } from '@/lib/supabase';
 
@@ -49,7 +56,6 @@ export default function NotesScreen() {
   const dark = useColorScheme() === 'dark';
   const colors = dark ? darkColors : lightColors;
 
-  const db = usePowerSync();
   const status = useStatus();
   const { data: notes } = useQuery<NoteRow>(
     'SELECT id, note, device_created_at, created_at FROM sync_probe ORDER BY device_created_at DESC',
@@ -88,44 +94,64 @@ export default function NotesScreen() {
   }, [status, notes]);
 
   const trimmed = draft.trim();
-  const canAdd = !!identity && trimmed.length > 0 && trimmed.length <= MAX_NOTE && !saving;
+  const canAdd =
+    !!identity && trimmed.length > 0 && trimmed.length <= MAX_NOTE && !saving && !signingOut;
 
   async function addNote() {
     if (!canAdd || !identity) return;
     setSaving(true);
     setProblem(null);
     try {
-      await db.execute(
-        `INSERT INTO sync_probe (id, agency_id, membership_id, note, corrects, device_created_at)
-         VALUES (uuid(), ?, ?, ?, NULL, ?)`,
-        [identity.agencyId, identity.membershipId, trimmed, new Date().toISOString()],
-      );
+      await saveNote({
+        agencyId: identity.agencyId,
+        membershipId: identity.membershipId,
+        note: trimmed,
+      });
       setDraft('');
-    } catch {
-      setProblem('The note could not be saved on this phone. Please try again.');
+    } catch (e) {
+      setProblem(
+        e instanceof SavingClosedError
+          ? e.message
+          : 'The note could not be saved on this phone. Please try again.',
+      );
     } finally {
       setSaving(false);
     }
   }
 
   async function signOut() {
-    if (signingOut) return;
+    if (signingOut || saving) return;
     setSigningOut(true);
     setProblem(null);
+    // True unless we stopped because notes are waiting (then the gate is
+    // already open again).
+    let attempted = true;
     try {
-      // Check again at the moment of the tap.
-      const count = await waitingUploadCount();
+      // Closes the save gate, lets any save in progress finish, then counts
+      // the queue, so no note can slip in between the check and sign-out.
+      const count = await prepareSignOut();
       if (count > 0) {
+        attempted = false;
         setWaiting(count);
         return;
       }
-      // Sign out on the server too; if it cannot be reached, sign out on
-      // this phone only, so nobody is ever stuck signed in.
-      const { error } = await supabase.auth.signOut();
-      if (error) await supabase.auth.signOut({ scope: 'local' });
+      // This phone only: the local session is removed first (works
+      // offline), then only this phone's session is revoked on the server.
+      // Other devices with the same login are not touched.
+      await supabase.auth.signOut({ scope: 'local' });
     } catch {
-      setProblem('Sign-out did not work. Please try again.');
+      // Handled below.
     } finally {
+      // Normally the session is gone now and _layout.tsx clears the phone.
+      // If it is somehow still there, sign-out did not happen: reconnect,
+      // which reopens saving, and say so.
+      if (attempted) {
+        const { data } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
+        if (data.session) {
+          await startSync().catch(() => {});
+          setProblem('Sign-out did not work. Please try again.');
+        }
+      }
       setSigningOut(false);
     }
   }
@@ -150,7 +176,7 @@ export default function NotesScreen() {
     ? `Last synced at ${status.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
     : 'Not synced yet';
 
-  const signOutBlocked = waiting === null || waiting > 0 || signingOut;
+  const signOutBlocked = waiting === null || waiting > 0 || signingOut || saving;
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
