@@ -58,15 +58,60 @@ function isTemporary(status: number): boolean {
   return status === 0 || status >= 500 || status === 401 || status === 408 || status === 429;
 }
 
+// --- Development-only test helper (Task 10, T2a) -------------------------
+// The "lost answer" switch. It is used up by the FIRST batch uploaded after
+// it is turned on, whatever happens, so it can never carry over to a later
+// note. If all of that batch's notes were stored by the server, the batch
+// is kept in PowerSync's queue as if the answer never arrived, so it is
+// sent again; the repeat must come back as 23505 and count as done (state
+// "used"). If the upload was not a new store (a note already on the server,
+// or a dropped note), nothing is simulated (state "skipped"); this says
+// nothing about whether the note exists, and the Metro lines show which
+// case it was. States: off, on, used, skipped.
+// The dev panel arms it only while nothing is waiting to upload, and
+// cancels it when it closes (sign-out). Has no effect in a production
+// build: __DEV__ is false there and the bundler removes the code.
+export type DevLostAnswerState = 'off' | 'on' | 'used' | 'skipped';
+
+let devLostAnswer: DevLostAnswerState = 'off';
+const devLostAnswerListeners = new Set<(state: DevLostAnswerState) => void>();
+
+function setDevLostAnswer(next: DevLostAnswerState): void {
+  devLostAnswer = next;
+  devLostAnswerListeners.forEach((listener) => listener(next));
+}
+
+export function devArmLostAnswer(): void {
+  if (__DEV__) setDevLostAnswer('on');
+}
+
+export function devCancelLostAnswer(): void {
+  if (__DEV__ && devLostAnswer !== 'off') setDevLostAnswer('off');
+}
+
+// Calls the listener now and on every change; returns the "stop" function.
+export function devWatchLostAnswer(listener: (state: DevLostAnswerState) => void): () => void {
+  if (!__DEV__) return () => {};
+  devLostAnswerListeners.add(listener);
+  listener(devLostAnswer);
+  return () => {
+    devLostAnswerListeners.delete(listener);
+  };
+}
+
 function logDropped(reason: string): void {
   console.warn(`sync_probe upload dropped: ${reason}`);
 }
 
-async function uploadEntry(entry: CrudEntry): Promise<void> {
+// What happened to one note: stored now, already on the server (23505),
+// or dropped under the probe policy. Temporary problems throw instead.
+type UploadOutcome = 'stored' | 'duplicate' | 'dropped';
+
+async function uploadEntry(entry: CrudEntry): Promise<UploadOutcome> {
   if (entry.table !== TABLE || entry.op !== UpdateType.PUT) {
     // The probe app only ever inserts into sync_probe.
     logDropped('unsupported');
-    return;
+    return 'dropped';
   }
 
   const row: Record<string, unknown> = { id: entry.id };
@@ -77,13 +122,18 @@ async function uploadEntry(entry: CrudEntry): Promise<void> {
   // A plain insert, never an upsert: the table is append-only.
   const { error, status } = await supabase.from(TABLE).insert(row);
 
-  if (!error) return;
-  if (error.code === DUPLICATE_KEY) return; // Already on the server: done.
+  if (!error) return 'stored';
+  if (error.code === DUPLICATE_KEY) {
+    // Already on the server: done.
+    if (__DEV__) console.log('DEV sync_probe: 23505, already on the server, counted as done');
+    return 'duplicate';
+  }
   if (isTemporary(status)) {
     // Thrown errors make PowerSync retry; the queue is kept.
     throw new Error(`sync_probe upload will retry: HTTP ${status}`);
   }
   logDropped(error.code || `HTTP ${status}`);
+  return 'dropped';
 }
 
 export class SupabaseConnector implements PowerSyncBackendConnector {
@@ -106,11 +156,26 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
   async uploadData(database: CommonPowerSyncDatabase): Promise<void> {
     let transaction = await database.getNextCrudTransaction();
     while (transaction) {
+      let allStored = true;
       for (const entry of transaction.crud) {
         // Throws on a temporary problem: the whole transaction stays queued
         // and is retried. Entries that already got through come back as
         // 23505 on the retry, which counts as done, so no duplicates.
-        await uploadEntry(entry);
+        const outcome = await uploadEntry(entry);
+        if (outcome !== 'stored') allStored = false;
+      }
+      if (__DEV__ && devLostAnswer === 'on') {
+        if (allStored) {
+          setDevLostAnswer('used');
+          console.log(
+            'DEV sync_probe: batch stored by the server; pretending the answer was lost, so it stays queued',
+          );
+          throw new Error('DEV: simulated lost answer');
+        }
+        setDevLostAnswer('skipped');
+        console.log(
+          'DEV sync_probe: upload was not a new store (already on the server, or dropped); nothing simulated; lost-answer switch turned off',
+        );
       }
       await transaction.complete();
       transaction = await database.getNextCrudTransaction();

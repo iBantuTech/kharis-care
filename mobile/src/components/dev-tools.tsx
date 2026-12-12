@@ -1,0 +1,179 @@
+// DEVELOPMENT BUILDS ONLY (Task 10, the five sync tests).
+//
+// Loaded by app/index.tsx with require() inside `if (__DEV__)`, so a
+// production bundle never contains this file. It lives in components/, not
+// app/, because every file in app/ becomes a screen, even in production.
+//
+// It helps run two sync tests on one phone:
+// - T2a (repeated upload): "Upload the next note twice" turns on the
+//   connector's "lost answer" switch, only while nothing is waiting to
+//   upload. The panel shows the switch's real state (on, used, skipped)
+//   and cancels it when it closes.
+// - T3 (corrections): each note shows its short id, what it corrects, and a
+//   "Correct this note" button. The saving itself is done by the notes
+//   screen, through the normal saveNote() and its save gate.
+//
+// Writes no data and logs nothing itself.
+
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+
+import {
+  devArmLostAnswer,
+  devCancelLostAnswer,
+  type DevLostAnswerState,
+  devWatchLostAnswer,
+} from '@/lib/powersync/connector';
+import { waitingUploadCount } from '@/lib/powersync/database';
+
+function shortId(id: string): string {
+  return id.slice(0, 8);
+}
+
+export function DevPanel() {
+  const dark = useColorScheme() === 'dark';
+  const text = dark ? '#f2f2f2' : '#111111';
+  // The switch's real state, from the connector.
+  const [state, setState] = useState<DevLostAnswerState>('off');
+  const [notice, setNotice] = useState<string | null>(null);
+  // The latest arm request. Each tap takes a new number; Cancel and closing
+  // the panel move it on, so an older tap still counting the queue can
+  // never arm the switch afterwards.
+  const armRequest = useRef(0);
+
+  function cancel() {
+    armRequest.current++;
+    devCancelLostAnswer();
+  }
+
+  // Follow the switch; when the panel closes (sign-out), cancel it so it
+  // cannot carry into another session.
+  useEffect(() => {
+    const stop = devWatchLostAnswer(setState);
+    const requests = armRequest;
+    return () => {
+      requests.current++;
+      stop();
+      devCancelLostAnswer();
+    };
+  }, []);
+
+  // Arms only while nothing is waiting to upload, so the next batch is the
+  // next note the tester adds. Only the latest request may arm.
+  async function arm() {
+    const mine = ++armRequest.current;
+    setNotice(null);
+    const waiting = await waitingUploadCount().catch(() => -1);
+    if (mine !== armRequest.current) return;
+    if (waiting !== 0) {
+      setNotice('Wait until all notes have uploaded, then try again.');
+      return;
+    }
+    devArmLostAnswer();
+  }
+
+  const on = state === 'on';
+
+  return (
+    <View style={styles.panel}>
+      <Text style={[styles.heading, { color: text }]}>
+        Developer tools (development builds only)
+      </Text>
+      <Pressable
+        onPress={arm}
+        disabled={on}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: on }}
+        style={({ pressed }) => [styles.button, (on || pressed) && styles.dimmed]}>
+        <Text style={styles.buttonText}>Upload the next note twice</Text>
+      </Pressable>
+      {notice ? <Text style={[styles.info, { color: text }]}>{notice}</Text> : null}
+      {on ? (
+        <>
+          <Text style={[styles.info, { color: text }]}>
+            On: the next note you add will be uploaded, then sent again. Watch the Metro terminal.
+          </Text>
+          <Pressable
+            onPress={cancel}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.smallButton, pressed && styles.dimmed]}>
+            <Text style={styles.smallButtonText}>Cancel</Text>
+          </Pressable>
+        </>
+      ) : null}
+      {state === 'used' ? (
+        <Text style={[styles.info, { color: text }]}>
+          Used: the note was stored, then kept in the queue to be sent again. The Metro line
+          &apos;23505 … counted as done&apos; shows the repeat.
+        </Text>
+      ) : null}
+      {state === 'skipped' ? (
+        <Text style={[styles.info, { color: text }]}>
+          Skipped: nothing was simulated, because that upload was not a new store (it was
+          already on the server, or it was refused). Metro shows which.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function DevNoteExtras(props: {
+  id: string;
+  corrects: string | null;
+  canCorrect: boolean;
+  onCorrect: (id: string) => void;
+}) {
+  const dark = useColorScheme() === 'dark';
+  const muted = dark ? '#bbbbbb' : '#555555';
+  const { id, corrects, canCorrect, onCorrect } = props;
+
+  return (
+    <View style={styles.extras}>
+      <Text style={[styles.info, { color: muted }]}>id {shortId(id)}</Text>
+      {corrects ? (
+        <Text style={[styles.info, { color: muted }]}>Correction of {shortId(corrects)}</Text>
+      ) : null}
+      <Pressable
+        onPress={() => onCorrect(id)}
+        disabled={!canCorrect}
+        accessibilityRole="button"
+        accessibilityState={{ disabled: !canCorrect }}
+        style={({ pressed }) => [styles.smallButton, (!canCorrect || pressed) && styles.dimmed]}>
+        <Text style={styles.smallButtonText}>Correct this note</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  panel: {
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    borderColor: '#b06000',
+    borderRadius: 8,
+    padding: 12,
+    gap: 8,
+    marginTop: 12,
+  },
+  heading: { fontSize: 17, fontWeight: '700' },
+  info: { fontSize: 15 },
+  button: {
+    minHeight: 48,
+    borderRadius: 8,
+    backgroundColor: '#b06000',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  buttonText: { color: '#ffffff', fontSize: 18, fontWeight: '700' },
+  extras: { gap: 4, marginTop: 4 },
+  smallButton: {
+    alignSelf: 'flex-start',
+    minHeight: 40,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    backgroundColor: '#b06000',
+    justifyContent: 'center',
+  },
+  smallButtonText: { color: '#ffffff', fontSize: 15, fontWeight: '600' },
+  dimmed: { opacity: 0.5 },
+});

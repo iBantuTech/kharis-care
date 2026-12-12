@@ -38,7 +38,17 @@ import { supabase } from '@/lib/supabase';
 
 const MAX_NOTE = 200;
 
-type NoteRow = Pick<SyncProbeRow, 'id' | 'note' | 'device_created_at' | 'created_at'>;
+// Development builds only (Task 10, sync tests): a production bundle never
+// contains the dev tools (__DEV__ is false there and the bundler removes
+// this require).
+const devTools: typeof import('@/components/dev-tools') | null = __DEV__
+  ? // A plain import would put the dev tools in every build; require() inside
+    // the __DEV__ check is what keeps them out of production.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require('@/components/dev-tools')
+  : null;
+
+type NoteRow = Pick<SyncProbeRow, 'id' | 'note' | 'corrects' | 'device_created_at' | 'created_at'>;
 
 function formatTime(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -58,7 +68,7 @@ export default function NotesScreen() {
 
   const status = useStatus();
   const { data: notes } = useQuery<NoteRow>(
-    'SELECT id, note, device_created_at, created_at FROM sync_probe ORDER BY device_created_at DESC',
+    'SELECT id, note, corrects, device_created_at, created_at FROM sync_probe ORDER BY device_created_at DESC',
   );
 
   const [identity, setIdentity] = useState<Identity | null>(null);
@@ -97,7 +107,9 @@ export default function NotesScreen() {
   const canAdd =
     !!identity && trimmed.length > 0 && trimmed.length <= MAX_NOTE && !saving && !signingOut;
 
-  async function addNote() {
+  // Saves the text in the box: as a plain note (corrects = null), or as a
+  // correction of an earlier note (the dev-only "Correct this note" button).
+  async function saveDraft(corrects: string | null) {
     if (!canAdd || !identity) return;
     setSaving(true);
     setProblem(null);
@@ -106,6 +118,7 @@ export default function NotesScreen() {
         agencyId: identity.agencyId,
         membershipId: identity.membershipId,
         note: trimmed,
+        corrects,
       });
       setDraft('');
     } catch (e) {
@@ -118,6 +131,9 @@ export default function NotesScreen() {
       setSaving(false);
     }
   }
+
+  const addNote = () => saveDraft(null);
+  const correctNote = (id: string) => saveDraft(id);
 
   async function signOut() {
     if (signingOut || saving) return;
@@ -244,6 +260,17 @@ export default function NotesScreen() {
                 {formatTime(item.device_created_at)}
               </Text>
               <Text style={[styles.label, state.style]}>{state.text}</Text>
+              {devTools ? (
+                <devTools.DevNoteExtras
+                  id={item.id}
+                  corrects={item.corrects ?? null}
+                  // Only a Saved note (the same test as the "Saved" label):
+                  // a correction must never depend on a note that could
+                  // still be refused.
+                  canCorrect={canAdd && !queued.has(item.id) && !!item.created_at}
+                  onCorrect={correctNote}
+                />
+              ) : null}
             </View>
           );
         }}
@@ -269,6 +296,7 @@ export default function NotesScreen() {
               ]}>
               <Text style={styles.buttonText}>{signingOut ? 'Signing out…' : 'Sign out'}</Text>
             </Pressable>
+            {devTools ? <devTools.DevPanel /> : null}
           </View>
         }
       />
