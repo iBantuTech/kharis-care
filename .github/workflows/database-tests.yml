@@ -1,0 +1,54 @@
+# Kharis Care: run the database tests (pgTAP) on every pull request and every
+# push to main. Starts the local Supabase stack on the runner; needs NO secrets.
+# Docs: backend/docs/ci.md.
+
+name: Database tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The token GitHub gives this run may only read the repository.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run; runs on main are never cancelled.
+concurrency:
+  group: database-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pgtap:
+    name: supabase test db
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        # backend/ holds supabase/ (config, migrations, tests) and the lockfile
+        # that pins the Supabase CLI.
+        working-directory: backend
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Supabase CLI (exact version from package-lock.json)
+        run: npm ci
+
+      - name: Show the CLI version
+        run: npx supabase --version
+
+      - name: Start the local Supabase stack
+        run: npx supabase start
+
+      - name: Rebuild the database from all migrations
+        run: npx supabase db reset
+
+      - name: Run the pgTAP tests
+        run: npx supabase test db
+
+      - name: Stop the stack
+        if: always()
+        run: npx supabase stop --no-backup
