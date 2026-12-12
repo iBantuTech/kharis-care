@@ -13,9 +13,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older run; runs on main are never cancelled.
+# A new push to a pull request cancels its older run. Each push to main gets its
+# own group, so every commit on main is tested and none is skipped.
 concurrency:
-  group: database-tests-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('database-tests-pr-{0}', github.event.pull_request.number) || format('database-tests-main-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
