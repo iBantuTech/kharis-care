@@ -57,7 +57,7 @@ The publication `powersync` lists **only** `sync_probe` and `memberships`.
 1. The owner decides. PowerSync will see every row and every column of the table.
 2. Never audit events, staff profiles, government ID, pay or family tables.
 3. A new migration adds it to the publication. On hosted, `powersync_role` also needs `select` on it, granted in the SQL editor by the owner.
-4. Update `sync_guard_test.sql` S04, and add any new never-publish table to S07.
+4. Update `sync_guard_test.sql` S04 and `sync_probe_test.sql` B01 (both list the publication's exact tables), and add any new never-publish table to S07.
 5. A new table also needs its row in `pg_temp.carer_expected` in `carer_attack_test.sql`.
 6. Change `backend/powersync/sync-rules.yaml`, then validate and deploy it in the PowerSync dashboard.
 7. Update this file and [schema-map.md](schema-map.md).
@@ -91,7 +91,10 @@ In this order:
 2. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user).
 3. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
 4. Remove the app code that uses the table.
-5. Dropping `sync_probe` makes tests fail on purpose (Task 11 guards): `sync_guard_test.sql` S04, and `carer_attack_test.sql` D02 and R01 to R03 (and F03 if `current_membership_id` is dropped too). In the same task, remove its row from `pg_temp.carer_expected` and from S04, and update `sync_probe_test.sql` (B01 to B02) or drop that file with the table.
+5. Dropping `sync_probe` breaks three test files on purpose (Task 11 guards); fix them in the same task:
+   - `carer_attack_test.sql` stops at the fixture, because `pg_temp.build()` inserts `sync_probe` rows. Remove that insert, the `sync_probe` row in `pg_temp.carer_expected`, the `sync_probe:insert(…)` entry in W01's expected text, W11 to W14 and the `pg_temp.ins` helper, and lower `plan(50)` to `plan(46)`. If `current_membership_id` is dropped too, remove it from F03.
+   - `sync_guard_test.sql` S04: remove `public.sync_probe` from the expected list.
+   - `sync_probe_test.sql`: drop the file with the table (its B01 to B02 publication checks are covered by the sync guard).
 
 ## Status
 
