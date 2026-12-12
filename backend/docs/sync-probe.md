@@ -39,6 +39,7 @@ The publication `powersync` lists **only** `sync_probe` and `memberships`.
 
 - The PowerSync service reads **every row and every change** of every table in the publication, whether a sync stream uses it or not. Adding a table to it is a decision for the user, never a quiet change. Audit events, staff profiles, government ID and similar tables must never be in it.
 - `memberships` is in it only because the sync stream looks up the user's active membership. It is **never** sent to a phone. Because it is replicated, a deactivation stops that member's sync.
+- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events or staff profiles are published. How to read and fix a failure: [ci.md](ci.md).
 - Known trade-off (fake data only for now): PowerSync's service sees every `memberships` column, `full_name` included. Decide before real data whether to limit the publication's columns.
 - Check it with:
 
@@ -50,6 +51,18 @@ The publication `powersync` lists **only** `sync_probe` and `memberships`.
   ```
 
   Expected: `powersync`, `false`, `public.memberships, public.sync_probe`; `supabase_realtime`, `false`, no tables.
+
+## Checklist: adding a table to a sync stream or the publication
+
+1. The owner decides. PowerSync will see every row and every column of the table.
+2. Never audit events, staff profiles, government ID, pay or family tables.
+3. A new migration adds it to the publication. On hosted, `powersync_role` also needs `select` on it, granted in the SQL editor by the owner.
+4. Update `sync_guard_test.sql` S04, and add any new never-publish table to S07.
+5. A new table also needs its row in `pg_temp.carer_expected` in `carer_attack_test.sql`.
+6. Change `backend/powersync/sync-rules.yaml`, then validate and deploy it in the PowerSync dashboard.
+7. Update this file and [schema-map.md](schema-map.md).
+
+Why there is no script checking `sync-rules.yaml` (decided in Task 11): PowerSync can only stream tables in the publication, and the publication is guarded by the test. A text check of SQL inside YAML would be fragile (aliases, subqueries) and give false comfort. The file is pasted into the dashboard by hand, so it does not prove what is deployed. Revisit when the real streams are designed.
 
 ## The sync stream
 
@@ -78,9 +91,10 @@ In this order:
 2. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user).
 3. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
 4. Remove the app code that uses the table.
+5. Dropping `sync_probe` makes tests fail on purpose (Task 11 guards): `sync_guard_test.sql` S04, and `carer_attack_test.sql` D02 and R01 to R03 (and F03 if `current_membership_id` is dropped too). In the same task, remove its row from `pg_temp.carer_expected` and from S04, and update `sync_probe_test.sql` (B01 to B02) or drop that file with the table.
 
 ## Status
 
-- Done: the table, its tests (715 tests in 20 files pass), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
+- Done: the table, its tests (772 tests in 22 files pass, Task 11), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
 - Migration 19 is applied locally and on hosted.
 - Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.

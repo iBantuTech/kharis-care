@@ -1,0 +1,103 @@
+# CI: the database tests run on every pull request
+
+Built in Task 11 (Phase 0). Workflow: `.github/workflows/database-tests.yml`. Tests: `backend/supabase/tests/database/`.
+
+## 1. What CI does
+
+On every pull request, and on every push to `main`, a fresh GitHub machine (Ubuntu 24.04):
+
+1. checks out the code;
+2. installs the Supabase CLI from `backend/package-lock.json` (`npm ci`) and prints its version;
+3. starts the local Supabase stack (`npx supabase start`);
+4. rebuilds the database from every migration (`npx supabase db reset`);
+5. runs every pgTAP test (`npx supabase test db`);
+6. stops the stack, always, even after a failure.
+
+These are the same commands you run on your laptop. A failing test makes `test db` exit with an error, which turns the check red. A run takes about 2 to 4 minutes; the job is stopped after 20.
+
+It needs **no secrets**: the local stack runs entirely on the GitHub machine, with fake data from the tests only. It never touches the hosted project.
+
+## 2. The workflow's safety rules (the repository is public)
+
+- **Triggers:** `pull_request` and `push` to `main` only. Never `pull_request_target` (it would run with the repository's power on code from a pull request). No manual trigger.
+- **Token:** `permissions: contents: read`. The run can read the code and nothing else: it cannot push, comment or change settings.
+- **Checkout:** `persist-credentials: false`, so the token is not left on disk for later steps.
+- **No secrets, no `.env`, no cache, no artifacts.** Nothing secret goes in, nothing leaves the run.
+- **Time limit:** 20 minutes.
+- **Concurrency:** a new push to a pull request cancels that pull request's older run (only the latest commit matters there). Every push to `main` gets its own group, so no commit on `main` is ever skipped. (Changed after CodeRabbit's review: with one shared group, GitHub would silently drop a waiting `main` run.)
+- **Forks:** GitHub's default setting makes a first-time contributor's run wait for the owner's approval. Leave it on.
+
+If a change to the workflow seems to need a secret, stop: the tests must stay runnable without one.
+
+## 3. Pinned versions, and how to update them
+
+| What | Pinned to | Why |
+|---|---|---|
+| `actions/checkout` | v7.0.1, commit `3d3c42e5aac5ba805825da76410c181273ba90b1` | A tag can be moved; a full commit SHA cannot. The version is in a comment next to it. |
+| Supabase CLI | 3.5.0, from `backend/package-lock.json` | `npm ci` installs exactly the lockfile's version and checks its integrity hash. The same CLI as on the laptop. |
+| Runner | `ubuntu-24.04` | A fixed image, so the machine does not change when GitHub moves `ubuntu-latest`. |
+
+**Why not the Supabase setup action** (`supabase/setup-cli`): it is a composite action that pulls in two more actions and downloads its own packages on every run. Installing from our lockfile means the only third-party action is `actions/checkout`. (The owner's decision, 2026-12-12.)
+
+**Updating the CLI** (the 3.6.0 update is its own task): update `supabase` in `backend/package.json` and `backend/package-lock.json` on a branch, run `db reset` and `test db` locally, push; CI follows the lockfile by itself.
+
+**Updating `actions/checkout`:** find the release on GitHub (`github.com/actions/checkout/releases`), look up the commit its tag points to (`https://api.github.com/repos/actions/checkout/git/ref/tags/<tag>`; if the result says `"type": "tag"`, follow its `url` once more to reach the commit), and replace both the SHA and the version comment. Never pin to a tag name alone.
+
+## 4. How to see a run
+
+On GitHub: the repository's **Actions** tab, then **Database tests** in the left column. Each run shows a green tick or a red cross, the branch and the time. Click a run, then the job **supabase test db**, then a step to open its log. On a pull request, the same run appears under **Checks**.
+
+To copy a whole log: the gear icon at the top right of the log, then **View raw logs**.
+
+## 5. How to read a failure
+
+**First, which step is red?**
+
+- **"Run the pgTAP tests" is red:** a test failed. Scroll to the end of the step: the **Test Summary Report** names the file and the test numbers. Higher up, each failure looks like this:
+
+  ```
+  # Failed test 1: "D01 a new table needs a carer attack decision (add it to pg_temp.carer_expected)"
+  #         have: {zz_dummy}
+  #         want: {}
+  ```
+
+  `have` is what the database gave, `want` is what the test expected. Reproduce it on the laptop with `npx supabase db reset` then `npx supabase test db` from `C:\dev\kharis-care\backend`.
+
+- **A step before the tests is red** ("Install", "Start the local Supabase stack", "Rebuild the database"): the machine could not get ready, which says nothing about the code. A known cause: the CLI downloads its Docker images without signing in, and the download service sometimes answers `toomanyrequests: Rate exceeded`. The CLI retries by itself; if it still fails, click **Re-run jobs** on the run page. "Rebuild the database" red can also mean a broken migration: read its log.
+
+- **The job was stopped after 20 minutes:** the stack hung. Re-run once; if it happens again, stop and look at the "Start" step's log.
+
+## 6. Branch protection (makes the check required)
+
+Done by the owner in GitHub (Claude cannot):
+
+**Settings → Rules → Rulesets → New ruleset → New branch ruleset.** Name `main`, **Enforcement status** Active, **Target branches** → Add target → Include default branch. Tick **Require a pull request before merging** (0 approvals, one-person team) and **Require status checks to pass** → Add checks → **supabase test db**. Leave **Block force pushes** ticked. Save.
+
+From then on a pull request cannot be merged into `main` until the database tests are green.
+
+## 7. The "new table needs a decision" rule
+
+Two tests stop anything new from slipping in unnoticed. They fail until the owner has decided, and the decision is written into the test and the docs.
+
+| Change | Test that fails | What to do |
+|---|---|---|
+| A new table or view in `public` | `carer_attack_test.sql` D01 (and R01 to R03) | Decide what a carer, a coordinator and a deactivated member may see; add a row to `pg_temp.carer_expected` with the reason. Check D03 (RLS on) and W01 (write rights). |
+| A table or view removed | D02 | Remove its row. |
+| New write rights for signed-in users | W01 | Decide, then update the expected list in W01. |
+| A new RPC in `public` | F01 (and F02 if `anon` can call it) | Decide who may call it; add it to F01. |
+| A new callable helper in `private` | F03 or F04 | Decide; normally it should not be callable at all. |
+| A table added to the `powersync` publication, a publication made "for all tables" or for a whole schema, or a table added to any other publication | `sync_guard_test.sql` S01 to S05 | An owner's decision: PowerSync reads every row and change of every published table. Update S04 and [sync-probe.md](sync-probe.md). |
+| A never-publish table published | S07 | Never allowed. Audit events, staff profiles, and in future government ID, pay and family tables. |
+
+## 8. How the guards were proven (2026-12-13)
+
+Each guard was made to fail once on purpose, on the laptop, then undone:
+
+- A temporary line `create table public.zz_dummy (id int);` after `create extension` in `carer_attack_test.sql`: D01, D03 and R01 to R03 failed (5 of 50), as designed.
+- A temporary line `alter publication powersync add table public.staff_profiles;` in `sync_guard_test.sql`: S04 and S07 failed (2 of 7), as designed.
+
+Both lines sit inside the test's transaction, so nothing really changed; both were removed, and the full run passed again (772 tests in 22 files).
+
+The same method works for any future check: add the line, run `npx supabase test db`, see the failure, remove the line by hand (not with `git checkout` if the file is not committed yet).
+
+Still to do: a deliberately failing test on a throwaway branch, pushed as a pull request, to see the check turn red on GitHub; then delete the branch without merging.
