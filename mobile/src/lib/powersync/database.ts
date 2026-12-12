@@ -44,18 +44,21 @@ export class SavingClosedError extends Error {
 
 // Saves a note on the phone; PowerSync queues it for upload. The id comes
 // from SQLite's uuid(), device_created_at is the phone's time now.
+// corrects: the id of an earlier note this one corrects (Task 10, T3; only
+// the dev-only "Correct this note" button sets it for now). Empty otherwise.
 export async function saveNote(input: {
   agencyId: string;
   membershipId: string;
   note: string;
+  corrects?: string | null;
 }): Promise<void> {
   if (gateClosed) throw new SavingClosedError();
   savesInProgress++;
   try {
     await db.execute(
       `INSERT INTO sync_probe (id, agency_id, membership_id, note, corrects, device_created_at)
-       VALUES (uuid(), ?, ?, ?, NULL, ?)`,
-      [input.agencyId, input.membershipId, input.note, new Date().toISOString()],
+       VALUES (uuid(), ?, ?, ?, ?, ?)`,
+      [input.agencyId, input.membershipId, input.note, input.corrects ?? null, new Date().toISOString()],
     );
   } finally {
     savesInProgress--;

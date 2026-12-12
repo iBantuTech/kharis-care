@@ -58,6 +58,17 @@ function isTemporary(status: number): boolean {
   return status === 0 || status >= 500 || status === 401 || status === 408 || status === 429;
 }
 
+// --- Development-only test helper (Task 10, T2a) -------------------------
+// Pretends the server's answer to the next upload was lost: the batch is
+// stored on the server but stays in PowerSync's queue and is sent again.
+// The repeat must come back as 23505 and count as done. Has no effect in a
+// production build: __DEV__ is false there and the bundler removes the code.
+let devLoseNextAnswer = false;
+
+export function devLoseNextUploadAnswer(): void {
+  if (__DEV__) devLoseNextAnswer = true;
+}
+
 function logDropped(reason: string): void {
   console.warn(`sync_probe upload dropped: ${reason}`);
 }
@@ -78,7 +89,11 @@ async function uploadEntry(entry: CrudEntry): Promise<void> {
   const { error, status } = await supabase.from(TABLE).insert(row);
 
   if (!error) return;
-  if (error.code === DUPLICATE_KEY) return; // Already on the server: done.
+  if (error.code === DUPLICATE_KEY) {
+    // Already on the server: done.
+    if (__DEV__) console.log('DEV sync_probe: 23505, already on the server, counted as done');
+    return;
+  }
   if (isTemporary(status)) {
     // Thrown errors make PowerSync retry; the queue is kept.
     throw new Error(`sync_probe upload will retry: HTTP ${status}`);
@@ -111,6 +126,11 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
         // and is retried. Entries that already got through come back as
         // 23505 on the retry, which counts as done, so no duplicates.
         await uploadEntry(entry);
+      }
+      if (__DEV__ && devLoseNextAnswer) {
+        devLoseNextAnswer = false;
+        console.log('DEV sync_probe: pretending the answer was lost; the batch stays queued');
+        throw new Error('DEV: simulated lost answer');
       }
       await transaction.complete();
       transaction = await database.getNextCrudTransaction();
