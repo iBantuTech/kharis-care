@@ -38,9 +38,13 @@ In development builds each note also shows the first 8 characters of its id and 
 
 **Tightened after the CodeRabbit review (2026-12-12).**
 
-- The switch fires only for a batch whose notes were **all stored** by the server. A batch with a duplicate or dropped note leaves it on, and the log says so.
+- The switch is used up by the **first batch uploaded after arming**, whatever happens, so it can never carry over to a later note. It simulates the lost answer only if that batch's notes were **all stored** by the server ("Used"). Otherwise (a duplicate or a dropped note) nothing is simulated ("Skipped"), and Metro says so.
 - It can be armed only while **nothing is waiting to upload**, so it applies to the next note the tester adds.
-- The panel shows the switch's real state: "On" (with a Cancel button), then "Used: the note was stored, then sent again". The switch is cancelled when the panel closes (sign-out), so it cannot carry into another session.
+- The panel shows the switch's real state:
+  - "On", with a Cancel button;
+  - then "Used: the note was stored, then kept in the queue to be sent again" (the Metro `23505 … counted as done` line shows the repeat);
+  - or "Skipped".
+- The switch is cancelled when the panel closes (sign-out), and a slow tap cannot arm it after that, so it cannot carry into another session.
 - "Correct this note" works only on a **Saved** note, so a correction never depends on a note that could still be refused.
 
 Re-checked on the phone the same day:
@@ -68,7 +72,16 @@ Files: `src/components/dev-tools.tsx` (new), `src/lib/powersync/connector.ts`, `
 | `Waiting to upload` (control, normal screen) | 1 file |
 | `sync_probe upload dropped` (control, connector) | 1 file |
 
-Repeated after the CodeRabbit changes (same day). The new dev-only texts were also absent: `Wait until all notes have uploaded`, `lost-answer switch`, `Used: the note was stored`, `devLostAnswer` (0 files each). The two control texts were found again.
+Repeated after each round of CodeRabbit changes (same day). The new dev-only texts were also absent, 0 files each:
+
+- `Wait until all notes have uploaded`
+- `lost-answer switch`
+- `kept in the queue to be sent again`
+- `Skipped: that note`
+- `simulated lost answer`
+- `devLostAnswer`
+
+The two control texts were found again each time.
 
 ## 3. How evidence was taken
 

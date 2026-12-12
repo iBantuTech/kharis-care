@@ -59,15 +59,17 @@ function isTemporary(status: number): boolean {
 }
 
 // --- Development-only test helper (Task 10, T2a) -------------------------
-// The "lost answer" switch. When it is on, the next batch whose notes were
-// ALL stored by the server is kept in PowerSync's queue as if the answer
-// never arrived, so it is sent again. The repeat must come back as 23505
-// and count as done. A batch that was not fully stored (duplicate or
-// dropped) does not use the switch. States: off, on, used (fired once).
+// The "lost answer" switch. It is used up by the FIRST batch uploaded after
+// it is turned on, whatever happens, so it can never carry over to a later
+// note. If all of that batch's notes were stored by the server, the batch
+// is kept in PowerSync's queue as if the answer never arrived, so it is
+// sent again; the repeat must come back as 23505 and count as done (state
+// "used"). If not (a duplicate or a dropped note), nothing is simulated
+// (state "skipped"). States: off, on, used, skipped.
 // The dev panel arms it only while nothing is waiting to upload, and
 // cancels it when it closes (sign-out). Has no effect in a production
 // build: __DEV__ is false there and the bundler removes the code.
-export type DevLostAnswerState = 'off' | 'on' | 'used';
+export type DevLostAnswerState = 'off' | 'on' | 'used' | 'skipped';
 
 let devLostAnswer: DevLostAnswerState = 'off';
 const devLostAnswerListeners = new Set<(state: DevLostAnswerState) => void>();
@@ -168,8 +170,9 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
           );
           throw new Error('DEV: simulated lost answer');
         }
+        setDevLostAnswer('skipped');
         console.log(
-          'DEV sync_probe: batch not fully stored (duplicate or dropped); lost-answer switch stays on',
+          'DEV sync_probe: batch not fully stored (duplicate or dropped); lost-answer switch turned off',
         );
       }
       await transaction.complete();

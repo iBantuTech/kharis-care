@@ -7,15 +7,15 @@
 // It helps run two sync tests on one phone:
 // - T2a (repeated upload): "Upload the next note twice" turns on the
 //   connector's "lost answer" switch, only while nothing is waiting to
-//   upload. The panel shows the switch's real state (on, used) and cancels
-//   it when it closes.
+//   upload. The panel shows the switch's real state (on, used, skipped)
+//   and cancels it when it closes.
 // - T3 (corrections): each note shows its short id, what it corrects, and a
 //   "Correct this note" button. The saving itself is done by the notes
 //   screen, through the normal saveNote() and its save gate.
 //
 // Writes no data and logs nothing itself.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
 import {
@@ -36,22 +36,27 @@ export function DevPanel() {
   // The switch's real state, from the connector.
   const [state, setState] = useState<DevLostAnswerState>('off');
   const [notice, setNotice] = useState<string | null>(null);
+  // Set when the panel closes, so a slow arm() cannot arm after that.
+  const closed = useRef(false);
 
   // Follow the switch; when the panel closes (sign-out), cancel it so it
   // cannot carry into another session.
   useEffect(() => {
+    closed.current = false;
     const stop = devWatchLostAnswer(setState);
     return () => {
+      closed.current = true;
       stop();
       devCancelLostAnswer();
     };
   }, []);
 
   // Arms only while nothing is waiting to upload, so the next batch is the
-  // next note the tester adds.
+  // next note the tester adds. Never arms once the panel has closed.
   async function arm() {
     setNotice(null);
     const waiting = await waitingUploadCount().catch(() => -1);
+    if (closed.current) return;
     if (waiting !== 0) {
       setNotice('Wait until all notes have uploaded, then try again.');
       return;
@@ -90,7 +95,14 @@ export function DevPanel() {
       ) : null}
       {state === 'used' ? (
         <Text style={[styles.info, { color: text }]}>
-          Used: the note was stored, then sent again. See the Metro terminal.
+          Used: the note was stored, then kept in the queue to be sent again. The Metro line
+          &apos;23505 … counted as done&apos; shows the repeat.
+        </Text>
+      ) : null}
+      {state === 'skipped' ? (
+        <Text style={[styles.info, { color: text }]}>
+          Skipped: that note was not fully stored, so nothing was simulated. See the Metro
+          terminal.
         </Text>
       ) : null}
     </View>
