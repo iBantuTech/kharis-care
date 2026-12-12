@@ -36,6 +36,22 @@ Two actions, in development builds only, for running T2 and T3 on one phone.
 
 In development builds each note also shows the first 8 characters of its id and "Correction of …" where it applies, to match notes with the SQL output. The connector logs `DEV sync_probe: …` lines in the Metro terminal when the switch fires and when a `23505` counts as done (codes only).
 
+**Tightened after the CodeRabbit review (2026-12-12).**
+
+- The switch fires only for a batch whose notes were **all stored** by the server. A batch with a duplicate or dropped note leaves it on, and the log says so.
+- It can be armed only while **nothing is waiting to upload**, so it applies to the next note the tester adds.
+- The panel shows the switch's real state: "On" (with a Cancel button), then "Used: the note was stored, then sent again". The switch is cancelled when the panel closes (sign-out), so it cannot carry into another session.
+- "Correct this note" works only on a **Saved** note, so a correction never depends on a note that could still be refused.
+
+Re-checked on the phone the same day:
+
+- "Correct this note" was greyed out on a waiting note.
+- Arming while a note waited showed "Wait until all notes have uploaded".
+- Cancel removed "On".
+- Arming then adding a note showed "Used…", and Metro logged `batch stored by the server; pretending the answer was lost, so it stays queued`, then `23505, already on the server, counted as done`.
+
+T2 was run before these changes. Its PASS rests on the server checks (one row; the manual duplicate refused), which do not depend on the log wording.
+
 Files: `src/components/dev-tools.tsx` (new), `src/lib/powersync/connector.ts`, `src/lib/powersync/database.ts` (`saveNote` takes an optional `corrects`), `src/app/index.tsx`.
 
 **How a production build leaves it out.** Every helper line is inside `if (__DEV__)`, which is false in a production build, and the bundler deletes that code. The panel file is outside `app/` (every file there becomes a screen, even in production) and is loaded with `require()` inside the `__DEV__` check, so it is never bundled.
@@ -51,6 +67,8 @@ Files: `src/components/dev-tools.tsx` (new), `src/lib/powersync/connector.ts`, `
 | `devLoseNextAnswer` | 0 files |
 | `Waiting to upload` (control, normal screen) | 1 file |
 | `sync_probe upload dropped` (control, connector) | 1 file |
+
+Repeated after the CodeRabbit changes (same day). The new dev-only texts were also absent: `Wait until all notes have uploaded`, `lost-answer switch`, `Used: the note was stored`, `devLostAnswer` (0 files each). The two control texts were found again.
 
 ## 3. How evidence was taken
 

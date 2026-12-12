@@ -264,7 +264,10 @@ export default function NotesScreen() {
                 <devTools.DevNoteExtras
                   id={item.id}
                   corrects={item.corrects ?? null}
-                  canCorrect={canAdd}
+                  // Only a Saved note (the same test as the "Saved" label):
+                  // a correction must never depend on a note that could
+                  // still be refused.
+                  canCorrect={canAdd && !queued.has(item.id) && !!item.created_at}
                   onCorrect={correctNote}
                 />
               ) : null}
