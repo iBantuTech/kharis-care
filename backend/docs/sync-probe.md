@@ -57,6 +57,8 @@ The publication `powersync` lists **only** `sync_probe` and `memberships`.
 
 One stream, `my_sync_probe`, switched on for every signed-in user: it sends a user only their own `sync_probe` rows, and only while their membership is active. Change the file in the repo first, then paste it into the PowerSync dashboard, validate and deploy.
 
+The phone receives only the signed-in member's **own** rows, owners and managers included. The database would let a coordinator or above read the agency's rows, but the stream does not send them. Decide what the real streams send to whom.
+
 ## How the hosted side was set up (2026-12-11)
 
 No secrets are recorded here or anywhere in the repo. Passwords were typed only into the dashboards.
@@ -80,5 +82,5 @@ In this order:
 ## Status
 
 - Done: the table, its tests (715 tests in 20 files pass), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
-- Migration 19 is applied locally; it is pushed to hosted after merge, with the same `--remote` dry-run check.
-- Next: the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo).
+- Migration 19 is applied locally and on hosted.
+- Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.

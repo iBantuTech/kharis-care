@@ -1,0 +1,119 @@
+// ===========================================================================
+// UPLOAD POLICY FOR sync_probe ONLY (Task 9, decision C, approved 2026-12-12).
+//
+// - Success, or a duplicate id (Postgres 23505): the note is done.
+// - Temporary problem (no response, any 5xx, 401, 408, 429): throw, so
+//   PowerSync keeps the queue and retries after a short wait.
+// - Any other server refusal: the note is DROPPED and only the error code
+//   is logged.
+//
+// Real care records must NEVER be dropped silently. They will need a visible
+// rejected-records queue (open item). Do not copy this policy to them.
+//
+// Never log a token, a session, or a row's contents here: codes only.
+// ===========================================================================
+
+import {
+  type CommonPowerSyncDatabase,
+  type CrudEntry,
+  type PowerSyncBackendConnector,
+  type PowerSyncCredentials,
+  UpdateType,
+} from '@powersync/react-native';
+
+import { supabase } from '@/lib/supabase';
+
+const TABLE = 'sync_probe';
+
+// The only columns the phone may write. created_at is set by the server
+// and the authenticated role has no grant for it.
+const WRITABLE_COLUMNS = [
+  'agency_id',
+  'membership_id',
+  'note',
+  'corrects',
+  'device_created_at',
+] as const;
+
+const DUPLICATE_KEY = '23505';
+
+function readPowerSyncUrl(): string {
+  const url = process.env.EXPO_PUBLIC_POWERSYNC_URL;
+  if (!url) {
+    // Names the missing variable only, never a value.
+    throw new Error('Missing EXPO_PUBLIC_POWERSYNC_URL. Add it to mobile/.env.local and restart Metro.');
+  }
+  if (!url.startsWith('https://')) {
+    // It must be the PowerSync instance URL, not the database host.
+    throw new Error(
+      'EXPO_PUBLIC_POWERSYNC_URL must be the PowerSync instance URL and start with https://. ' +
+        'Fix it in mobile/.env.local and restart Metro.',
+    );
+  }
+  return url;
+}
+
+// status 0 means no response at all (supabase-js reports a failed fetch so).
+function isTemporary(status: number): boolean {
+  return status === 0 || status >= 500 || status === 401 || status === 408 || status === 429;
+}
+
+function logDropped(reason: string): void {
+  console.warn(`sync_probe upload dropped: ${reason}`);
+}
+
+async function uploadEntry(entry: CrudEntry): Promise<void> {
+  if (entry.table !== TABLE || entry.op !== UpdateType.PUT) {
+    // The probe app only ever inserts into sync_probe.
+    logDropped('unsupported');
+    return;
+  }
+
+  const row: Record<string, unknown> = { id: entry.id };
+  for (const name of WRITABLE_COLUMNS) {
+    row[name] = entry.opData?.[name] ?? null;
+  }
+
+  // A plain insert, never an upsert: the table is append-only.
+  const { error, status } = await supabase.from(TABLE).insert(row);
+
+  if (!error) return;
+  if (error.code === DUPLICATE_KEY) return; // Already on the server: done.
+  if (isTemporary(status)) {
+    // Thrown errors make PowerSync retry; the queue is kept.
+    throw new Error(`sync_probe upload will retry: HTTP ${status}`);
+  }
+  logDropped(error.code || `HTTP ${status}`);
+}
+
+export class SupabaseConnector implements PowerSyncBackendConnector {
+  async fetchCredentials(): Promise<PowerSyncCredentials | null> {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) {
+      // Temporary (for example offline): PowerSync tries again later.
+      throw new Error(`Could not read the session: ${error.code ?? 'unknown'}`);
+    }
+    const session = data.session;
+    if (!session) return null; // Not signed in: nothing syncs.
+
+    return {
+      endpoint: readPowerSyncUrl(),
+      token: session.access_token,
+      expiresAt: session.expires_at ? new Date(session.expires_at * 1000) : undefined,
+    };
+  }
+
+  async uploadData(database: CommonPowerSyncDatabase): Promise<void> {
+    let transaction = await database.getNextCrudTransaction();
+    while (transaction) {
+      for (const entry of transaction.crud) {
+        // Throws on a temporary problem: the whole transaction stays queued
+        // and is retried. Entries that already got through come back as
+        // 23505 on the retry, which counts as done, so no duplicates.
+        await uploadEntry(entry);
+      }
+      await transaction.complete();
+      transaction = await database.getNextCrudTransaction();
+    }
+  }
+}

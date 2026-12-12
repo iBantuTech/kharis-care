@@ -1,18 +1,170 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+// The root of the app: decides "signed in or not" and hands the local
+// database to the screens.
+//
+// Supabase's sign-in events drive everything here. Supabase warns not to
+// call Supabase from inside its event handler, so each event is handled
+// just after (setTimeout) and one at a time (a small queue).
+//
+// Notes that have not uploaded are never deleted (the user's decision,
+// 2026-12-12): on sign-out, clearLocalData() refuses while any are waiting,
+// and then the notes and the identity copy both stay on the phone.
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import { PowerSyncContext } from '@powersync/react-native';
+import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, useColorScheme, View } from 'react-native';
+
+import { SignIn } from '@/components/sign-in';
+import { clearIdentity, IdentityError, resolveIdentity } from '@/lib/identity';
+import { clearLocalData, db, startSync, stopSync } from '@/lib/powersync/database';
+import { supabase } from '@/lib/supabase';
 
 SplashScreen.preventAutoHideAsync();
 
-export default function TabLayout() {
+// 'preparing' shows the loading screen ("Getting things ready…" or
+// "Signing out…"). At start-up the splash screen does that job instead.
+type Phase = 'starting' | 'signed_out' | 'preparing' | 'signed_in';
+
+const GENERIC_PROBLEM = 'Something went wrong while signing in. Please try again.';
+
+// The loading screen stays up at least this long, so it never flickers.
+const MIN_LOADING_MS = 500;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export default function RootLayout() {
   const colorScheme = useColorScheme();
+  const dark = colorScheme === 'dark';
+  const [phase, setPhaseState] = useState<Phase>('starting');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [loadingText, setLoadingText] = useState('');
+
+  // The phase as the event handlers see it (state would be stale there).
+  const phaseRef = useRef<Phase>('starting');
+  // The user whose identity is resolved and whose sync is running.
+  const activeUserId = useRef<string | null>(null);
+  // Handles one event at a time, in order.
+  const queue = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    function setPhase(next: Phase) {
+      phaseRef.current = next;
+      setPhaseState(next);
+    }
+
+    // Runs the work behind the loading screen when `show` is true, for at
+    // least MIN_LOADING_MS.
+    async function withLoading(show: boolean, text: string, work: () => Promise<void>) {
+      if (!show) return work();
+      const started = Date.now();
+      setLoadingText(text);
+      setPhase('preparing');
+      try {
+        await work();
+      } finally {
+        const left = MIN_LOADING_MS - (Date.now() - started);
+        if (left > 0) await sleep(left);
+      }
+    }
+
+    async function handleSignedOut() {
+      // The loading screen only when someone was actually signed in (not
+      // after a refused identity check, and not at start-up).
+      const show = phaseRef.current === 'signed_in';
+      activeUserId.current = null;
+      await withLoading(show, 'Signing out…', async () => {
+        try {
+          await stopSync();
+          // Refuses while notes are waiting: then the notes and the identity
+          // copy stay, and only the same user can sign in again.
+          await clearLocalData();
+          await clearIdentity();
+        } catch {
+          // Keep everything that is left. Nothing is logged here.
+        }
+      });
+      setPhase('signed_out');
+    }
+
+    async function handleSession(session: Session | null) {
+      if (!session) {
+        await handleSignedOut();
+        return;
+      }
+      const userId = session.user.id;
+      if (activeUserId.current === userId) return; // Already set up.
+      try {
+        // Just signed in: show the loading screen. At start-up the splash
+        // screen is still up, so no loading screen.
+        await withLoading(phaseRef.current !== 'starting', 'Getting things ready…', async () => {
+          await resolveIdentity(userId);
+          await startSync();
+        });
+        activeUserId.current = userId;
+        setNotice(null);
+        setPhase('signed_in');
+      } catch (e) {
+        setNotice(e instanceof IdentityError ? e.message : GENERIC_PROBLEM);
+        // Sign out on this phone only (works offline). This fires a
+        // SIGNED_OUT event, which runs handleSignedOut through the queue.
+        await supabase.auth.signOut({ scope: 'local' });
+        setPhase('signed_out');
+      }
+    }
+
+    function handleEvent(event: AuthChangeEvent, session: Session | null) {
+      if (event === 'SIGNED_OUT') return handleSignedOut();
+      if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') return handleSession(session);
+      // TOKEN_REFRESHED and the rest: nothing to do. PowerSync asks for
+      // the fresh token itself.
+      return Promise.resolve();
+    }
+
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      setTimeout(() => {
+        queue.current = queue.current
+          .then(() => handleEvent(event, session))
+          .catch(() => {
+            // Never let one failed event stop the queue.
+          });
+      }, 0);
+    });
+
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'starting') SplashScreen.hideAsync();
+  }, [phase]);
+
+  // The splash screen stays up until we know whether a session exists.
+  if (phase === 'starting') return null;
+
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
+      {phase === 'signed_in' ? (
+        <PowerSyncContext.Provider value={db}>
+          <Stack screenOptions={{ headerShown: false }} />
+        </PowerSyncContext.Provider>
+      ) : phase === 'preparing' ? (
+        <View
+          style={[styles.loading, { backgroundColor: dark ? '#000000' : '#ffffff' }]}
+          accessibilityLiveRegion="polite">
+          <ActivityIndicator size="large" color={dark ? '#8ab4ff' : '#1f5fbf'} />
+          <Text style={[styles.loadingText, { color: dark ? '#f2f2f2' : '#111111' }]}>
+            {loadingText}
+          </Text>
+        </View>
+      ) : (
+        <SignIn notice={notice} />
+      )}
     </ThemeProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
+  loadingText: { fontSize: 20, fontWeight: '600', textAlign: 'center' },
+});
