@@ -82,6 +82,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `authenticated` may read all five public tables, and update only named columns: agency `name`, `time_zone`; the three `agency_settings` values; the two `role_surface_settings` flags (M1).
 - No insert, update or delete on `memberships` through the API (the update grant was revoked in M2). No insert or delete on `agencies`; its only API update is the `name`/`time_zone` grant above.
 - `authenticated` has usage on schema `private` only so policies can call the helpers; each private function is revoked from `public` and granted only where needed.
+- Exception found in Task 11: six private trigger functions from M1 (`agencies_after_insert`, `lock_actor_agency`, `lock_agency_on_membership_insert`, `recheck_admin_authority`, `set_updated_at`, `validate_time_zone`) still carry the default `PUBLIC` execute right. Harmless: a trigger function cannot be called directly, and `anon` cannot use `private`. Recorded in `carer_attack_test.sql` F04; revoking it is a later decision.
 
 ## 3. Staff tree (who manages whom)
 
@@ -329,13 +330,13 @@ Purpose, the publication rule, the hosted PowerSync setup and how to remove it a
 
 ### Publication
 
-- `powersync` (M18): only `sync_probe` and `memberships`. PowerSync reads every change of every table in it, so adding a table is a decision for the user. `memberships` is there for the sync stream's lookup and is never sent to a phone. Rule in [sync-probe.md](sync-probe.md).
+- `powersync` (M18): only `sync_probe` and `memberships`. PowerSync reads every change of every table in it, so adding a table is a decision for the user. `memberships` is there for the sync stream's lookup and is never sent to a phone. Rule in [sync-probe.md](sync-probe.md). Guarded by `sync_guard_test.sql` (Task 11).
 
 ## 9. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-715 tests in 20 files (Task 9).
+772 tests in 22 files (Task 11).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -420,3 +421,10 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - I01–I22 adding rows: own rows accepted; another member's id, another agency, a coordinator writing for a carer, deactivated members and platform staff refused; blank and 201-character notes refused, 200 accepted; `created_at` not settable; a repeated id fails with `23505` and makes no second row; corrections only within the agency, never to a missing row or itself.
   - F01–F06 the writer fence: before each insert, security definer, not callable, coordinator and owner still add, the privileged path not fenced. The race itself needs two connections and is not covered by any test in the repository yet; the planned two-connection concurrency check script (a later task) should cover it.
   - B01–B02 the publication lists only `memberships` and `sync_probe` and is not "all tables".
+- `carer_attack_test.sql` (50): two identical agencies built through the real functions (owner, manager, two coordinators of whom one is deactivated, two carers; profiles, a client, events and `sync_probe` rows). Every attempt is undone straight after it runs. The rule itself is in [ci.md](ci.md).
+  - D01–D03 the decision guard: a new table needs a row in `pg_temp.carer_expected`; no stale rows; RLS on.
+  - R01–R05 what Carer 1, a coordinator and a deactivated member see in every table; `anon` sees nothing.
+  - W01–W16 the exact write rights, and every delete, update and insert refused; `sync_probe` own-row only.
+  - F01–F23 the RPCs and private helpers that may be called, the operator functions refused, and the carer's refusals and self-service.
+  - P01–P03 no privilege on private tables or public sequences.
+- `sync_guard_test.sql` (7): S01–S03 no "all tables" or whole-schema publication; S04 `powersync` holds exactly `memberships` and `sync_probe`; S05 no other publication carries a table; S06 why `memberships` is there; S07 audit events and staff profiles are never published.
