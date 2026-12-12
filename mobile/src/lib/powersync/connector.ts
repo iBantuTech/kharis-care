@@ -64,8 +64,10 @@ function isTemporary(status: number): boolean {
 // note. If all of that batch's notes were stored by the server, the batch
 // is kept in PowerSync's queue as if the answer never arrived, so it is
 // sent again; the repeat must come back as 23505 and count as done (state
-// "used"). If not (a duplicate or a dropped note), nothing is simulated
-// (state "skipped"). States: off, on, used, skipped.
+// "used"). If the upload was not a new store (a note already on the server,
+// or a dropped note), nothing is simulated (state "skipped"); this says
+// nothing about whether the note exists, and the Metro lines show which
+// case it was. States: off, on, used, skipped.
 // The dev panel arms it only while nothing is waiting to upload, and
 // cancels it when it closes (sign-out). Has no effect in a production
 // build: __DEV__ is false there and the bundler removes the code.
@@ -172,7 +174,7 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
         }
         setDevLostAnswer('skipped');
         console.log(
-          'DEV sync_probe: batch not fully stored (duplicate or dropped); lost-answer switch turned off',
+          'DEV sync_probe: upload was not a new store (already on the server, or dropped); nothing simulated; lost-answer switch turned off',
         );
       }
       await transaction.complete();

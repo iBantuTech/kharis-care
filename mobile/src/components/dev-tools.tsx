@@ -36,27 +36,35 @@ export function DevPanel() {
   // The switch's real state, from the connector.
   const [state, setState] = useState<DevLostAnswerState>('off');
   const [notice, setNotice] = useState<string | null>(null);
-  // Set when the panel closes, so a slow arm() cannot arm after that.
-  const closed = useRef(false);
+  // The latest arm request. Each tap takes a new number; Cancel and closing
+  // the panel move it on, so an older tap still counting the queue can
+  // never arm the switch afterwards.
+  const armRequest = useRef(0);
+
+  function cancel() {
+    armRequest.current++;
+    devCancelLostAnswer();
+  }
 
   // Follow the switch; when the panel closes (sign-out), cancel it so it
   // cannot carry into another session.
   useEffect(() => {
-    closed.current = false;
     const stop = devWatchLostAnswer(setState);
+    const requests = armRequest;
     return () => {
-      closed.current = true;
+      requests.current++;
       stop();
       devCancelLostAnswer();
     };
   }, []);
 
   // Arms only while nothing is waiting to upload, so the next batch is the
-  // next note the tester adds. Never arms once the panel has closed.
+  // next note the tester adds. Only the latest request may arm.
   async function arm() {
+    const mine = ++armRequest.current;
     setNotice(null);
     const waiting = await waitingUploadCount().catch(() => -1);
-    if (closed.current) return;
+    if (mine !== armRequest.current) return;
     if (waiting !== 0) {
       setNotice('Wait until all notes have uploaded, then try again.');
       return;
@@ -86,7 +94,7 @@ export function DevPanel() {
             On: the next note you add will be uploaded, then sent again. Watch the Metro terminal.
           </Text>
           <Pressable
-            onPress={devCancelLostAnswer}
+            onPress={cancel}
             accessibilityRole="button"
             style={({ pressed }) => [styles.smallButton, pressed && styles.dimmed]}>
             <Text style={styles.smallButtonText}>Cancel</Text>
@@ -101,8 +109,8 @@ export function DevPanel() {
       ) : null}
       {state === 'skipped' ? (
         <Text style={[styles.info, { color: text }]}>
-          Skipped: that note was not fully stored, so nothing was simulated. See the Metro
-          terminal.
+          Skipped: nothing was simulated, because that upload was not a new store (it was
+          already on the server, or it was refused). Metro shows which.
         </Text>
       ) : null}
     </View>

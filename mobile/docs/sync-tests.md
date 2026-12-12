@@ -38,13 +38,13 @@ In development builds each note also shows the first 8 characters of its id and 
 
 **Tightened after the CodeRabbit review (2026-12-12).**
 
-- The switch is used up by the **first batch uploaded after arming**, whatever happens, so it can never carry over to a later note. It simulates the lost answer only if that batch's notes were **all stored** by the server ("Used"). Otherwise (a duplicate or a dropped note) nothing is simulated ("Skipped"), and Metro says so.
+- The switch is used up by the **first batch uploaded after arming**, whatever happens, so it can never carry over to a later note. It simulates the lost answer only if that batch's notes were **all stored** by the server ("Used"). Otherwise (a note already on the server, or a dropped note) nothing is simulated ("Skipped"). Skipped makes no claim about whether the note is stored; Metro's own lines show which case it was.
 - It can be armed only while **nothing is waiting to upload**, so it applies to the next note the tester adds.
 - The panel shows the switch's real state:
   - "On", with a Cancel button;
   - then "Used: the note was stored, then kept in the queue to be sent again" (the Metro `23505 … counted as done` line shows the repeat);
   - or "Skipped".
-- The switch is cancelled when the panel closes (sign-out), and a slow tap cannot arm it after that, so it cannot carry into another session.
+- Only the latest tap may arm the switch. Cancel and closing the panel (sign-out) both cancel any earlier tap still counting the queue, so the switch cannot come back after a Cancel or carry into another session.
 - "Correct this note" works only on a **Saved** note, so a correction never depends on a note that could still be refused.
 
 Re-checked on the phone the same day:
@@ -77,7 +77,8 @@ Repeated after each round of CodeRabbit changes (same day). The new dev-only tex
 - `Wait until all notes have uploaded`
 - `lost-answer switch`
 - `kept in the queue to be sent again`
-- `Skipped: that note`
+- `Skipped: that note` (earlier wording), then `Skipped: nothing was simulated`
+- `not a new store`
 - `simulated lost answer`
 - `devLostAnswer`
 
