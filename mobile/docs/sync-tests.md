@@ -400,4 +400,4 @@ Nothing here was fixed in Task 10 or 10b. The phases are proposals for the plann
 - **Offline-safe identity.** The phone needs its own membership and agency ids, but `memberships` is not synced; today they are read at an online sign-in and cached. T4b shows the cache can outlive the membership: until the next start-up, the app kept running as a member who was no longer active.
 - **Phone variety.** One phone (the S9) needed WebSocket instead of the HTTP stream. Newer phones and other Android versions need a check before the pilot.
 
-Offline correctness itself held: across T1 to T5 no record was duplicated or leaked, and every record from an active member reached the server exactly once. The only loss was the designed drop in T4b.
+Offline correctness itself held: across T1 to T5 no record was duplicated or leaked, and every record from an active member reached the server exactly once. The only saved record lost was in T4b, by the probe's designed drop. Separately, T5a lost half-typed text that had never been saved, after a force-stop (expected; item 5).
