@@ -12,6 +12,7 @@
     "@expo/ui": "~58.1.0",
     "@op-engineering/op-sqlite": "^18.2.5",
     "@powersync/react-native": "^2.4.1",
+    "@sentry/react-native": "~8.28.1",
     "@supabase/supabase-js": "^2.120.0",
     "expo": "~58.1.1",
     "expo-constants": "~58.0.16",

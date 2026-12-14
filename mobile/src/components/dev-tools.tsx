@@ -13,8 +13,14 @@
 //   "Correct this note" button. The saving itself is done by the notes
 //   screen, through the normal saveNote() and its save gate.
 //
-// Writes no data and logs nothing itself.
+// Writes no data and logs nothing itself, except the one fake console line
+// in the Sentry tests below.
+//
+// Sentry tests (Task 12): five buttons that make errors on purpose, to
+// prove the alert email arrives and that lib/sentry.ts masks what it must.
+// Every value in them is made up.
 
+import * as Sentry from '@sentry/react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
@@ -113,6 +119,83 @@ export function DevPanel() {
           already on the server, or it was refused). Metro shows which.
         </Text>
       ) : null}
+      <SentryTests />
+    </View>
+  );
+}
+
+// FAKE values only. In Sentry each must appear masked: [email], [token],
+// Bearer [token], [filtered], the link without its query, [ni], [row].
+const FAKE_DATA_MESSAGE =
+  'Kharis test error with fake data: ' +
+  'email test.person@test.local, ' +
+  'jwt eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.ZmFrZQ, ' +
+  'Bearer fakebearer123, ' +
+  'access_token=fake-value-1, ' +
+  'link https://example.test/callback?access_token=fake-123, ' +
+  'NI QQ 12 34 56 C, ' +
+  'Failing row contains (fake note text)';
+
+// Throws while drawing, so the error boundary in app/_layout.tsx reports
+// it and shows its fallback screen.
+function CrashWhileDrawing(): never {
+  throw new Error('Kharis test error (mobile, render)');
+}
+
+function SentryTests() {
+  const dark = useColorScheme() === 'dark';
+  const text = dark ? '#f2f2f2' : '#111111';
+  const [sent, setSent] = useState<string | null>(null);
+  const [crash, setCrash] = useState(false);
+
+  function sendPlain() {
+    const id = Sentry.captureException(new Error('Kharis test error (mobile)'));
+    setSent(`Sent plain test error, event id ${id}`);
+  }
+
+  function sendFakeData() {
+    // Must NOT reach Sentry: console breadcrumbs are dropped.
+    console.log('FAKE-CONSOLE-MARKER fake note text that must not reach Sentry');
+    const id = Sentry.captureException(new Error(FAKE_DATA_MESSAGE));
+    setSent(`Sent fake-data test error, event id ${id}`);
+  }
+
+  function throwUnhandled() {
+    setSent(null);
+    // Outside React's own handling, so the app's global error catcher
+    // gets it, like a real bug. Development shows the red screen.
+    setTimeout(() => {
+      throw new Error('Kharis test error (mobile, unhandled)');
+    }, 0);
+  }
+
+  function crashNative() {
+    // Closes the app at once; the report is sent on the next start.
+    Sentry.nativeCrash();
+  }
+
+  const buttons: [string, () => void][] = [
+    ['Send a test error', sendPlain],
+    ['Send a test error with fake personal data', sendFakeData],
+    ['Throw an unhandled error', throwUnhandled],
+    ['Crash while drawing', () => setCrash(true)],
+    ['Native crash (closes the app)', crashNative],
+  ];
+
+  return (
+    <View style={styles.extras}>
+      <Text style={[styles.heading, { color: text }]}>Sentry tests</Text>
+      {buttons.map(([label, onPress]) => (
+        <Pressable
+          key={label}
+          onPress={onPress}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.smallButton, pressed && styles.dimmed]}>
+          <Text style={styles.smallButtonText}>{label}</Text>
+        </Pressable>
+      ))}
+      {sent ? <Text style={[styles.info, { color: text }]}>{sent}</Text> : null}
+      {crash ? <CrashWhileDrawing /> : null}
     </View>
   );
 }

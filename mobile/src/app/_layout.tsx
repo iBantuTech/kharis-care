@@ -9,17 +9,29 @@
 // 2026-12-12): on sign-out, clearLocalData() refuses while any are waiting,
 // and then the notes and the identity copy both stay on the phone.
 
+//
+// Error reporting (Task 12): Sentry starts before anything else, an error
+// boundary reports errors thrown while drawing any screen and shows a plain
+// fallback, the user and agency ids are set at sign-in and cleared at
+// sign-out (or when setting up fails), and the screen tag follows the route
+// pattern. What may be sent is decided in lib/sentry.ts.
+
+import { clearSentryIdentity, initSentry, setSentryIdentity, setSentryScreen } from '@/lib/sentry';
+
 import { PowerSyncContext } from '@powersync/react-native';
+import * as Sentry from '@sentry/react-native';
 import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
 import { SignIn } from '@/components/sign-in';
 import { clearIdentity, IdentityError, resolveIdentity } from '@/lib/identity';
 import { clearLocalData, db, startSync, stopSync } from '@/lib/powersync/database';
 import { supabase } from '@/lib/supabase';
+
+initSentry();
 
 SplashScreen.preventAutoHideAsync();
 
@@ -34,8 +46,16 @@ const MIN_LOADING_MS = 500;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export default function RootLayout() {
+// Shared by every copy of RootLayout (the error boundary's Try again makes
+// a new copy), so a new copy's work always waits for the old copy's.
+// Handles one event at a time, in order.
+let queue: Promise<void> = Promise.resolve();
+// The user whose identity is resolved and whose sync is running.
+let activeUserId: string | null = null;
+
+function RootLayout() {
   const colorScheme = useColorScheme();
+  const segments = useSegments();
   const dark = colorScheme === 'dark';
   const [phase, setPhaseState] = useState<Phase>('starting');
   const [notice, setNotice] = useState<string | null>(null);
@@ -43,10 +63,6 @@ export default function RootLayout() {
 
   // The phase as the event handlers see it (state would be stale there).
   const phaseRef = useRef<Phase>('starting');
-  // The user whose identity is resolved and whose sync is running.
-  const activeUserId = useRef<string | null>(null);
-  // Handles one event at a time, in order.
-  const queue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     function setPhase(next: Phase) {
@@ -73,7 +89,9 @@ export default function RootLayout() {
       // The loading screen only when someone was actually signed in (not
       // after a refused identity check, and not at start-up).
       const show = phaseRef.current === 'signed_in';
-      activeUserId.current = null;
+      activeUserId = null;
+      // Always, even when unsent notes stay on the phone.
+      clearSentryIdentity();
       await withLoading(show, 'Signing out…', async () => {
         try {
           await stopSync();
@@ -94,18 +112,28 @@ export default function RootLayout() {
         return;
       }
       const userId = session.user.id;
-      if (activeUserId.current === userId) return; // Already set up.
+      if (activeUserId === userId) {
+        // Already set up (a repeat event, or a new copy after Try again):
+        // just show the app.
+        setPhase('signed_in');
+        return;
+      }
       try {
         // Just signed in: show the loading screen. At start-up the splash
         // screen is still up, so no loading screen.
         await withLoading(phaseRef.current !== 'starting', 'Getting things ready…', async () => {
-          await resolveIdentity(userId);
+          const identity = await resolveIdentity(userId);
+          // Ids only (uuids): never the email or a name.
+          setSentryIdentity(identity.userId, identity.agencyId);
           await startSync();
         });
-        activeUserId.current = userId;
+        activeUserId = userId;
         setNotice(null);
         setPhase('signed_in');
       } catch (e) {
+        // Setting up failed: take the ids back now, not when the sign-out
+        // event arrives.
+        clearSentryIdentity();
         setNotice(e instanceof IdentityError ? e.message : GENERIC_PROBLEM);
         // Sign out on this phone only (works offline). This fires a
         // SIGNED_OUT event, which runs handleSignedOut through the queue.
@@ -124,7 +152,7 @@ export default function RootLayout() {
 
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       setTimeout(() => {
-        queue.current = queue.current
+        queue = queue
           .then(() => handleEvent(event, session))
           .catch(() => {
             // Never let one failed event stop the queue.
@@ -138,6 +166,16 @@ export default function RootLayout() {
   useEffect(() => {
     if (phase !== 'starting') SplashScreen.hideAsync();
   }, [phase]);
+
+  // The screen tag on error reports: the route PATTERN (segments such as
+  // "[id]" stay as written), never real values. Sign-in and the loading
+  // screen are not routes, so they get fixed names.
+  const routePattern = '/' + segments.join('/');
+  useEffect(() => {
+    if (phase === 'signed_out') setSentryScreen('sign-in');
+    else if (phase === 'preparing') setSentryScreen('loading');
+    else if (phase === 'signed_in') setSentryScreen(routePattern);
+  }, [phase, routePattern]);
 
   // The splash screen stays up until we know whether a session exists.
   if (phase === 'starting') return null;
@@ -164,7 +202,42 @@ export default function RootLayout() {
   );
 }
 
+// Shown instead of the app when a screen throws while drawing. No error
+// text: it could hold data. Try again draws the app afresh.
+function ErrorFallback({ onRetry }: { onRetry: () => void }) {
+  const dark = useColorScheme() === 'dark';
+  // If the very first screen throws, RootLayout never hides the splash
+  // screen, so the fallback does it (safe when it is already hidden).
+  useEffect(() => {
+    SplashScreen.hideAsync().catch(() => {});
+  }, []);
+  return (
+    <View style={[styles.loading, { backgroundColor: dark ? '#000000' : '#ffffff' }]}>
+      <Text style={[styles.loadingText, { color: dark ? '#f2f2f2' : '#111111' }]}>
+        Something went wrong. Notes already saved stay on this phone.
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onRetry}
+        style={[styles.retry, { backgroundColor: dark ? '#8ab4ff' : '#1f5fbf' }]}>
+        <Text style={[styles.retryText, { color: dark ? '#000000' : '#ffffff' }]}>Try again</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+// The error boundary reports errors thrown while drawing (React Native
+// sends them past Sentry's global handler, so without it they would be
+// missed). Sentry.wrap adds Sentry's touch and profiling helpers only.
+export default Sentry.wrap(
+  Sentry.withErrorBoundary(RootLayout, {
+    fallback: ({ resetError }) => <ErrorFallback onRetry={resetError} />,
+  }),
+);
+
 const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
   loadingText: { fontSize: 20, fontWeight: '600', textAlign: 'center' },
+  retry: { minHeight: 48, paddingHorizontal: 24, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  retryText: { fontSize: 18, fontWeight: '600' },
 });
