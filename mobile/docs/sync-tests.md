@@ -1,6 +1,6 @@
 # Sync tests: the five Phase 0 tests, with evidence (Task 10)
 
-Status: in progress. The procedures are fixed; results are filled in as each test is run.
+Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14).
 
 This is the G1 evidence (Plan 4: "all five sync tests pass on Android"). The G1 decision note (keep or replace Supabase and PowerSync) is written by the planner with the user from this record. A FAIL is a valid result and is recorded in full, never patched quietly.
 
@@ -17,13 +17,14 @@ How the phone side works: [first-sync.md](first-sync.md). The table: [backend/do
 | Login | Carer A (`carer.a@test.local`) of Test Agency A |
 | Access token lifetime | 3600 seconds (1 hour), read from the dashboard, not changed |
 | Refresh tokens | Reuse detection on; reuse interval 10 seconds |
-| Database tests | Not touched by this task. Baseline before starting: 715 passing in 20 files |
+| Database tests | Not touched by this task. Baseline before starting: 715 passing in 20 files (Task 10); 772 passing in 22 files (Task 10b) |
+| Task 10b (T3, T4b) | 2026-12-14, the laptop on its own Wi-Fi, so the hosted SQL editor stayed reachable while the phone was in airplane mode. Metro still over USB. Phone, app and versions unchanged |
 
 **The phone is also the laptop's internet (hotspot).** Airplane mode on the phone takes the laptop offline too, and would cut Metro, which served the app over the hotspot. So:
 
 - Metro runs over the USB cable (`--localhost`; Expo sets up `adb reverse`). After a phone reboot, `adb reverse tcp:8081 tcp:8081` is run once. Airplane mode does not affect USB.
 - Tests whose SQL can wait until the phone is back online (T1, T2, T4a, T5) were run with the hotspot as the only connection.
-- Tests that need a hosted SQL step while the phone is offline (T3, T4b) wait for a separate Wi-Fi connection for the laptop. See section 9.
+- Tests that need a hosted SQL step while the phone is offline (T3, T4b) waited for a separate Wi-Fi connection for the laptop and were run in Task 10b on 2026-12-14. See section 9.
 
 ## 2. The dev-only helper
 
@@ -162,11 +163,24 @@ Also seen: a development-only warning, `VirtualizedList: You have a large list t
 
 **Pass criteria.** Both correction rows exist, the original is unchanged, nothing overwritten or deleted, and both show on the phone after sync.
 
-**What happened.** _To be filled in._
+**What happened (2026-12-14).** Online, `T3-original` was added and showed "Saved". The SQL check took a "before" picture of it (id, text, both times). Airplane mode on. `T3-phone correction` was typed and saved with "Correct this note" on `T3-original`; it showed "Waiting to upload" and "Correction of 9887b621". A read-only check confirmed the server had no correction yet. Then, with the phone still offline, `T3-server correction` was inserted in the hosted SQL editor as Carer A with `corrects` set to the original's id (privileged path, fake data), and a check showed the original plus that one correction. Airplane mode off. All three notes then showed "Saved" on the phone, the server's correction with "Correction of 9887b621".
 
-**Evidence.** _To be filled in._
+The Metro terminal showed, three times, `[PowerSync]: Could not apply checkpoint due to local data. Will retry at completed upload or next checkpoint.` While the phone's own correction was still queued, PowerSync held back the server's data; the server's correction appeared on the phone only after the phone's upload finished. This is PowerSync's designed behaviour (local writes are never overwritten by a download), and partly why this reconnect was slower than T1. `WARN Trying to close for the second time` appeared again (known dev warning).
 
-**Result.** _To be filled in._
+**Evidence.**
+
+| Note | id | Phone time (UTC) | Server time (UTC) |
+|---|---|---|---|
+| T3-original | `9887b621…` | 17:02:05.014 | 17:02:07.088 (same before and after) |
+| T3-phone correction | `79ebfc31…` | 17:17:06.726 | 17:26:14.730 |
+| T3-server correction | `cbef0674…` | 17:23:23.235 | 17:23:23.235 |
+
+- Rows for the original and its corrections: **3**. Both corrections point at the original; the original's text and both times are exactly as in the "before" picture. Nothing was overwritten or deleted.
+- Duplicates: **0**. Leaks: **0**.
+- On the phone after sync: all three, each "Saved".
+- Offline period: about 9 minutes. Reconnect to everything shown (stopwatch): **23.25 seconds**.
+
+**Result. PASS.** Two people "editing" the same note offline produce two corrections side by side; neither wins and nothing is lost. Deciding which correction is right stays a human job, which the real screens must show.
 
 ## 7. T4. Reconnect after a long offline period
 
@@ -215,13 +229,49 @@ The same session was refreshed on reconnect, and no new session was created: the
 
 Run last, because the other tests need Carer A active.
 
-**Procedure.** Airplane mode on. Add `T4b-1` and `T4b-2`. The user deactivates Carer A on hosted (`public.deactivate_member`, privileged path). Airplane mode off. Record what happens to the notes, on the phone and on hosted, and what the phone shows.
+**Procedure.** Airplane mode on. Add `T4b-1` and `T4b-2`. The user deactivates Carer A on hosted with `public.deactivate_member`. Airplane mode off. Record what happens to the notes, on the phone and on hosted, and what the phone shows. Then force-stop and reopen the app, try to sign in as Carer A, and leave reactivation to the user.
 
 This is the evidence for the "deactivated user with unsent notes" open item and the rejected-queue design. It is not fixed in this task.
 
-**What happened.** _To be filled in._
+**Correction to the procedure (found 2026-12-14).** `deactivate_member` and `reactivate_member` have **no privileged path**. Called straight from the SQL editor, the deactivation failed with `P0001: You must be signed in to change a member` and changed nothing. With the user's agreement, both were run in the SQL editor **as Owner A**: inside one transaction the editor took Owner A's signed-in identity (`request.jwt.claims` with Owner A's user id, then `set local role authenticated`) and called the same function. This is exactly what happens when an owner deactivates a carer in the app, so the audit events show source `app` with Owner A as the actor. No other hosted change was made.
 
-**Evidence.** _To be filled in._
+**What happened (2026-12-14).**
+
+1. Airplane mode on. `T4b-1` (id `15d71df0…`) and `T4b-2` (id `b7c1fb9e…`) were added at 21:58 Harare time (19:58 UTC); both showed "Waiting to upload".
+2. Carer A was deactivated as Owner A. The function returned `0` (nobody and no clients to move). Status `deactivated`; audit event `member.deactivated`, source `app`, at 20:05:01 UTC.
+3. Airplane mode off, with the phone's screen recorder running. The timeline below is read from frames of that recording (about every 1.3 seconds, timed by the recorder's own clock), so each time is accurate to about 2 seconds.
+
+| After airplane mode off | Phone |
+|---|---|
+| 0 s | Both notes "Waiting to upload" |
+| about 13 s | Wi-Fi connected; both still "Waiting to upload" |
+| between about 13 and 24 s | **Both turn "Uploaded, waiting for confirmation"** |
+| about 28 s | **The whole list empties: "No notes yet."** Every note on the phone is gone, the T1 to T5 and T3 notes too, not only `T4b-1` and `T4b-2`. "Sign out" looks enabled |
+| to about 44 s (end of recording) | Still "No notes yet" |
+
+   The Metro terminal showed:
+
+   ```
+   WARN  sync_probe upload dropped: P0001
+   WARN  sync_probe upload dropped: P0001
+   ```
+
+   between two `Could not apply checkpoint due to local data` lines, then `Trying to close for the second time`.
+
+4. The app was force-stopped (`adb shell am force-stop tech.ibantu.khariscare`) and reopened. It opened on the **sign-in screen** with "This account is not active in an agency. Please speak to your manager." At start-up the app looked up Carer A's membership, found it not active, and signed out on this phone only.
+5. Signing in as Carer A was refused with the same message, **6.25 seconds** from tapping "Sign in" (stopwatch).
+6. **The user decided to reactivate Carer A** (as Owner A). Status `active`; audit event `member.reactivated`, source `app`, at 20:43:12 UTC. Carer A then signed in, and every earlier note came back from the server, **except `T4b-1` and `T4b-2`**.
+
+**Evidence.**
+
+- Rows for `T4b-%` on the server: **0**. Neither note was stored, and neither is on the phone any more. **Both notes are lost.**
+- Error code for each: `P0001`, the code Postgres gives an error raised by a function. The insert met the `sync_probe` writer fence (migration 19), which refuses a writer whose membership is no longer active ("Your access changed while this request was running"). The connector treats any refusal that is not temporary as final under the probe's policy, so it dropped both notes and logged only the code.
+- Queue: it **emptied** (it did not block); the notes were dropped, not kept.
+- Sync: it **did connect** after the reconnect. The stream sends a deactivated member nothing, so PowerSync removed every synced note from the phone. After the restart nothing synced, because the app had signed out.
+- Audit trail for Carer A: `member.added` (2026-12-11), `member.deactivated` (20:05:01 UTC), `member.reactivated` (20:43:12 UTC), all source `app`.
+- **Not captured:** the status box during the reconnect (the recording showed the top of the list only). Sign-out was not tested separately, because the app signed out by itself at the restart.
+
+**What it shows.** A carer deactivated while offline loses every note written offline, silently. The server refuses the notes, the app drops them with only a code in a developer log, and for a few seconds the phone shows them as "Uploaded, waiting for confirmation". Then all synced data disappears from the phone with no message. The deactivation itself worked as designed: the writer fence refused the writes, and sync and sign-in were closed to the deactivated member. The loss comes from the probe's drop policy, which real care tables must never copy (see section 10).
 
 ## 8. T5. Restart or crash in the middle
 
@@ -305,18 +355,49 @@ The Metro terminal showed one `DEV sync_probe: 23505, already on the server, cou
 |---|---|---|---|
 | T1 Offline write, then upload | PASS | 5 of 5 rows, 0 duplicates, 0 leaks; 13.6 s from reconnect to all "Saved"; 3.9 s first to last row | 2026-12-12 |
 | T2 Repeated upload does nothing | PASS | Same batch sent twice: second answer 23505, counted as done, queue emptied; manual duplicate refused (23505); 1 row, 0 duplicates, 0 leaks | 2026-12-12 |
-| T3 Edit conflict by append | _pending_ | | |
+| T3 Edit conflict by append | PASS | Phone and server corrected the same note while the phone was offline: 3 rows (original unchanged plus both corrections), both corrections on the phone, 0 duplicates, 0 leaks; 23.25 s from reconnect to everything shown | 2026-12-14 |
 | T4a Long offline period | PASS | About 2 h 7 min offline (token lasts 1 h); same session refreshed on reconnect, no sign-in; 3 of 3 rows, 0 duplicates, 0 leaks; 44.7 s to all "Saved" after expired-token errors | 2026-12-12 |
-| T4b Deactivated while offline | observation | | |
+| T4b Deactivated while offline | OBSERVATION | Both queued notes refused (`P0001`, writer fence) and dropped by the probe policy: 0 rows, lost. Shown "Uploaded, waiting for confirmation" about 13 to 24 s after reconnect, then the whole list wiped at about 28 s with no message; at restart signed out with "not active in an agency"; sign-in refused (6.25 s). Carer A reactivated by the user; earlier notes came back, the two T4b notes did not | 2026-12-14 |
 | T5 Restart or crash | PASS | Force-stop, reboot and kill during upload: always signed in again without a sign-in, every queued note kept and stored exactly once (2 + 2 + 8 rows, 0 duplicates, 0 leaks); two real lost answers resolved by 23505; half-typed note lost (expected) | 2026-12-12 |
 
 **Deviations from the brief (agreed with the user, 2026-12-12):**
 
 - T2a uses "Upload the next note twice" (a simulated lost answer through the real queue) instead of re-sending the last uploaded note from memory, so that "the queue empties" is really tested.
 - T4b runs last, after T5, because T5 needs Carer A active. Reactivating Carer A afterwards is a separate decision for the user.
-- T3 and T4b need the laptop online while the phone is offline. They wait for a separate Wi-Fi connection; if it is not available before G1, the planner reschedules them.
+- T3 and T4b need the laptop online while the phone is offline. They waited for a separate Wi-Fi connection and were run in Task 10b on 2026-12-14.
 - Metro runs over USB, because the phone is also the laptop's hotspot.
+
+**Deviations in Task 10b (agreed with the user, 2026-12-14):**
+
+- T4b: `deactivate_member` has no privileged path, so the deactivation (and later the reactivation) was run in the SQL editor as Owner A's signed-in identity, not as an operator. Audit source `app`, not `operator`.
+- T4b: the timeline was read from frames of the phone's screen recording (about every 1.3 s), not from a stopwatch, so the times are approximate (about 2 s).
+- T4b: the status box during the reconnect was not captured, and sign-out was not tried separately (the app signed out by itself at the restart).
+
+**Device and versions:** as in section 1, unchanged for Task 10b: Samsung SM-G960U1 (Galaxy S9), Android 10; Kharis Care 1.0.0 development build; React Native 0.88.1, Expo ~58.1.1, `@powersync/react-native` ^2.4.1, `@op-engineering/op-sqlite` ^18.2.5, `@supabase/supabase-js` ^2.120.0; hosted `kharis-care-dev` migrations 1 to 19; PowerSync Development instance (EU), WebSocket.
 
 ## 10. Backend fixes list, and what looks harder than planned
 
-_To be filled in after the tests._
+Nothing here was fixed in Task 10 or 10b. The phases are proposals for the planner and the owner; each fix is its own task with its own brief. "Phase 1" means the first real care tables (visits).
+
+| # | Finding (seen in) | Why it matters | Proposed fix | Proposed phase |
+|---|---|---|---|---|
+| 1 | About 1 second per note on upload: one request per note, one after another (T1, T5c) | A carer coming back from a long offline shift with many records waits minutes, and every extra request is another chance of a lost answer | Batch uploads for the real tables (several rows per request), keeping "duplicate id counts as done" | Phase 1 |
+| 2 | Slow first sync after a long offline period: 44.7 s after about 2 hours offline. The expired token was refused (`PSYNC_S2103`), then the first token refresh failed and was retried (T4a) | Carers will often be offline for longer than the 1-hour token | Refresh the Supabase token as soon as the network returns, before PowerSync reconnects | Phase 1 |
+| 3 | The connector logs "unknown" for errors that have no code (T4a) | A real failure cannot be diagnosed from the log | Also log the error type and HTTP status. Never the token or a session | Phase 1, with the real connector |
+| 4 | After reconnecting, the second note often arrives about 5 s after the first (T5a, T5b) | Retries after a reconnect are normal; if the app shows them as errors, carers will worry or retry by hand | Treat retries as normal in the status display; show an error only when a record is really stuck | Phase 1 |
+| 5 | A crash or force-stop loses half-typed text (T5a) | A carer can lose a visit record typed before the app died | Save a started visit as it is typed, not only when a button is tapped | Phase 1 |
+| 6 | Development-only noise: `Trying to close for the second time` (T5, T3, T4b) and `VirtualizedList: You have a large list that is slow to update` (T2) | Hides real problems in the log; the list warning hints at slow list screens | Look again in the package-update task; build the real list screens for long lists | Package-update task; Phase 1 screens |
+| 7 | While the phone has writes waiting, PowerSync does not apply the server's data (`Could not apply checkpoint due to local data`). In T3 the server's correction reached the phone only after the phone's own upload finished (T2, T3) | Correct by design (local writes are never overwritten), but a record that keeps failing to upload could hold back everything coming down to the phone, including office changes | The rejected-records design (item 8) must move a refused record out of the upload queue into a visible "rejected" place, so it never blocks downloads | Phase 1, with item 8 |
+| 8 | **Refused records are dropped silently.** Both T4b notes were refused (`P0001`) and thrown away by the probe policy; only the code reached a developer log (T4b) | A carer's care record can vanish without anyone knowing. Never acceptable for real care records | A visible rejected-records queue: keep the refused record on the phone, show it to the carer, and make it reachable by a manager. Never drop. The probe's policy must not be copied | **Phase 1, blocker: before any real care table and before the pilot** |
+| 9 | A refused record is shown as "Uploaded, waiting for confirmation" for several seconds (T4b) | The carer believes the record is safe when it is not | Separate states: waiting, uploaded and not yet confirmed, confirmed, refused | Phase 1, with item 8 |
+| 10 | Deactivation wipes the phone with no message: about 28 s after reconnecting, every synced record disappeared from the list. Only at the next start-up did the app say "not active in an agency" (T4b) | Ties to the open item "deactivated user with unsent notes". A deactivated carer may still hold records nobody else has | Owner and planner decision first: what happens to a deactivated member's unsent records (kept, sent to a manager, or exported), and what the phone shows. Then the app detects "not active" while running and explains it | Phase 1 decision, before the pilot |
+| 11 | The writer fence's refusals use the general code `P0001` (T4b) | The app cannot tell "your access changed" from any other refusal, so it cannot react to it properly | Give the fence and similar refusals their own error codes (a migration; the owner decides the codes) | Phase 1 backend |
+| 12 | `deactivate_member` and `reactivate_member` have no operator (privileged) path; an operator must act as a manager of the agency (T4b procedure) | Platform staff cannot deactivate someone without taking a manager's identity, and the audit then names that manager as the actor | Decide whether the platform needs an operator-only tool, like `private.discharge_client`, with source `operator` in the audit | Later backend task (owner decision) |
+
+**What looks harder than planned.**
+
+- **Refused records and deactivation together.** The writer fence works, but on the phone a refusal currently means silent loss and then a wiped screen. Getting this right needs decisions (who sees a rejected record, what a deactivated carer's phone keeps) as well as code. It is the biggest piece of work found by these tests.
+- **Offline-safe identity.** The phone needs its own membership and agency ids, but `memberships` is not synced; today they are read at an online sign-in and cached. T4b shows the cache can outlive the membership: until the next start-up, the app kept running as a member who was no longer active.
+- **Phone variety.** One phone (the S9) needed WebSocket instead of the HTTP stream. Newer phones and other Android versions need a check before the pilot.
+
+Offline correctness itself held: across T1 to T5 no record was duplicated or leaked, and every record from an active member reached the server exactly once. The only saved record lost was in T4b, by the probe's designed drop. Separately, T5a lost half-typed text that had never been saved, after a force-stop (expected; item 5).
