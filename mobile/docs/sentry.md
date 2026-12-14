@@ -1,0 +1,137 @@
+# Sentry: error and crash alerts for the mobile app (Task 12)
+
+Status: working on Android (development build), proven on the Samsung SM-G960U1 on 13 Dec 2026. The web app uses the same Sentry organisation and the same dashboard settings: see [web/docs/sentry.md](../../web/docs/sentry.md) for the web-specific parts.
+
+Fake data only, in tests and in this document.
+
+## 1. What it is and why
+
+When the app hits an error or crashes, Sentry (an error-tracking service) receives a short report and emails the owner, usually within one to three minutes. The purpose is support: we hear about a problem before a carer has to tell us, and the report says which user, agency, screen and app version it happened on, so we can help quickly.
+
+The rule is **IDs only**. A report may say *who* (the Supabase user id and the agency id, both uuids) and *where* (screen, app version, device model, Android version, the line of code). It never carries a name, email, phone number, token, IP address, note text, form input, or any client, care or pay data.
+
+| Item | Value |
+|---|---|
+| Sentry organisation | `ibantu-technologies`, EU region (data stored in Germany) |
+| Projects | `kharis-care-mobile` (React Native), `kharis-care-web` (Next.js) |
+| SDK | `@sentry/react-native` ~8.28.1 (the version Expo SDK 58 pins; newer exist, see section 8) |
+| Code | [src/lib/sentry.ts](../src/lib/sentry.ts) (all the rules), wired in [src/app/_layout.tsx](../src/app/_layout.tsx) |
+| DSN (address the app sends to) | `EXPO_PUBLIC_SENTRY_DSN` in the gitignored `mobile/.env.local`; the name only is in `.env.example` |
+| Release name | `tech.ibantu.khariscare@<version>+<build>`, for example `@1.0.0+1` |
+| Environment | `development` in development builds, `production` in release builds |
+
+## 2. What is sent, and what is never sent
+
+Scrubbing happens twice.
+
+**Layer 1, on the phone ([src/lib/sentry.ts](../src/lib/sentry.ts)).** Every JavaScript error report is rebuilt from an allowlist before it leaves the phone. Anything not on the list is dropped:
+
+- the error type, the masked message, the stack frames (file, function, line);
+- tags `app` (`mobile`), `screen` (the route pattern, such as `/`), `agency_id`;
+- user: the **id only**;
+- device: model, maker, brand, emulator or not. **Not** the device name, which on many phones is the owner's name;
+- OS name and version; app version and build;
+- breadcrumbs (the trail of events before the error): screen changes, app going to foreground or background, network on or off. **Not** console lines, taps, typing or network calls.
+
+Masks applied to every message, in order:
+
+1. Web addresses lose their query part and fragment (tokens often travel there).
+2. `Failing row contains ...` becomes `[row]` (Postgres can quote a whole row, note text included). `Key (...)=(...)` becomes `[key]`.
+3. `Bearer <anything>` becomes `Bearer [token]`; anything that looks like a JWT (`eyJ...`) becomes `[token]`.
+4. `access_token=`, `refresh_token=`, `apikey=`, `authorization=`, `password=` keep the name and lose the value: `[filtered]`.
+5. Email addresses become `[email]`; National Insurance style numbers become `[ni]`.
+6. Any other run of 32 or more letters and digits (looks like a key) becomes `[token]`; uuids are kept, because they are our ids.
+
+Texts are cut at 300 characters. At most 30 breadcrumbs.
+
+Also switched off: screenshots, view hierarchy, session tracking (release health; its reports would carry the IP address), performance tracing, session replay, logs, failed-request capture, client reports. `sendDefaultPii: false` also tells Sentry never to work out the IP address (`infer_ip: never` in every event).
+
+**Layer 2, on Sentry's servers** (section 3). Applies to every event, including the ones layer 1 cannot see.
+
+**Native crashes bypass layer 1.** A crash in Android's own code (not JavaScript) is written by Sentry's Android library, not by our JavaScript, so `beforeSend` never sees it. It still carries our user id and agency id (they are copied to the native side) and it is scrubbed by layer 2. Native crash reporting is on by the owner's decision (13 Dec 2026), because hearing about crashes matters more than the small extra risk.
+
+**Never block care.** If the DSN is missing, or its host is not the EU one, Sentry simply stays off and the app works normally. Sentry never shows anything to the user and the code never logs to the console.
+
+When the identity is set: at sign-in, once the user id and agency id are known. At sign-out both are cleared, even when unsent notes stay on the phone.
+
+## 3. Dashboard settings (to rebuild them if needed)
+
+All of these are in Sentry's web dashboard. The free plan allows them all.
+
+**Organisation → Settings → Security & Privacy:**
+
+- Require Data Scrubber: **on**. Require Using Default Scrubbers: **on**. Prevent Storing of IP Addresses: **on**.
+- Global Sensitive Fields: `authorization`, `apikey`, `access_token`, `refresh_token`, `password`, `note`, `text`, `body`, `full_name`, `email`, `phone`.
+- Advanced Data Scrubbing rules (dataset "Errors, Transactions, Attachments"):
+
+| # | Method | What | Where | Why |
+|---|---|---|---|---|
+| 1 | Mask | Email addresses | `$string` | |
+| 2 | Mask | IP addresses | `$string` | |
+| 3 | Replace with `[token]` | `eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*` | `$string` | JWTs |
+| 4 | Replace with `[filtered]` | `(?i)(access_token\|refresh_token\|apikey\|authorization)[=:]\s*\S+` | `$string` | token values |
+| 5 | Replace with `[ni]` | `\b[A-Za-z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-Da-d]\b` | `$string` | NI numbers |
+| 6 | Replace with `[row]` | `Failing row contains \(.*\)` | `$string` | Postgres row text |
+| 7 | Mask | Credit card numbers | `$string` | added by the owner |
+| 8 | Remove | Anything | `$user.geo.**` | see below |
+
+Rule 8 was added during this task. Sentry's servers look up a **city** from the connection address when an event arrives and keep it in `user.geo` even with IP storage off. Next to a user id, a carer's city is location data. With rule 8 the city, region and country arrive empty (checked in the event JSON).
+
+**Each project → Settings → Alerts:**
+
+- One alert rule per project: all environments; WHEN a new issue is created OR a resolved issue comes back (regression); IF any event; THEN email Jim-Frank; at most once every 30 minutes per issue. (The rule's name still mentions "Suggested Assignees"; that action was removed, the name is cosmetic.)
+- Digests: minimum **and** maximum delivery interval **1 minute** (the defaults, 5 and 30 minutes, could hold a crash email back by up to half an hour).
+- Spike Protection: **on** for both projects (protects the monthly quota if something floods errors).
+
+An email only comes for a **new** issue or a regression. Pressing the same test button twice adds an event to the same issue and sends no second email; that is the anti-flood protection working. To get an email for an issue again, resolve it in Sentry first.
+
+## 4. Plan and quota
+
+- **Developer plan (free).** About 5,000 errors a month, one user, email alerts. No card on file, no billing details. Do not change the plan in this phase.
+- A **Business trial** runs until **19 Dec 2026** and then ends by itself (no card, nothing to cancel). After that date, send one test error to confirm alerts still arrive on the plain Developer plan.
+- Spike protection and the 30-minute throttle keep a loop of errors from using up the month.
+
+## 5. EU check
+
+- Both DSNs point to `ingest.de.sentry.io` (Sentry's EU region). Checked when the projects were made.
+- The code refuses any other host: the DSN must match `https://<key>@<something>.ingest.de.sentry.io/<number>`, or Sentry stays off. So a pasted US DSN cannot send anything.
+- This is about **where the data is stored**, not where the person using the dashboard sits. Signing in from Zimbabwe to do support works normally. Whether staff outside the UK may view these reports is a data-protection question for the adviser (general information only, not advice).
+
+## 6. How to test
+
+**Development build only.** The four buttons sit at the bottom of the "My notes" screen in the developer tools panel, which exists only in development builds (`__DEV__`). Their code is in [src/components/dev-tools.tsx](../src/components/dev-tools.tsx).
+
+| Button | What should happen |
+|---|---|
+| Send a test error | Issue "Kharis test error (mobile)". The panel shows the event id |
+| Send a test error with fake personal data | Issue whose title reads `email [email], jwt [token], Bearer [token], [filtered] link https://example.test/callback NI [ni], [row]` |
+| Throw an unhandled error | Issue "Kharis test error (mobile, unhandled)", level fatal, `handled: no`. In a development build the red error screen stays up; close the app to escape. In a release build the app would close |
+| Native crash (closes the app) | The app closes. In a development build Sentry's test crash says "only works in release mode" and no issue appeared; see section 8 |
+
+Running Metro on this laptop (7.8 GB of memory): stop Gradle (`.\gradlew.bat --stop` in `mobile\android`) and Docker Desktop first, then `npx expo start --dev-client --localhost --max-workers 2 --clear`. Without that the bundler ran out of memory.
+
+**Reading the raw event.** Open the issue, click **JSON** next to the event id, and search (Ctrl+F) for `test.local`, `eyJ`, `fakebearer`, `fake-value`, `fake-123`, `QQ 12`, `fake note`, `FAKE-CONSOLE-MARKER`: each must be **0 hits**. There must be no `ip_address`; `sdk.settings.infer_ip` must be `never`; `user` must hold only `id` (and an empty `geo`); `_meta` shows where Sentry's server rules acted (for example `organization:3` for rule 4, `organization:7` for rule 8).
+
+**Offline.** An error made with no network is kept on the phone and sent when the network returns, without restarting the app (tested: airplane mode, button, reconnect, the event arrived). The SDK keeps up to 30 unsent reports.
+
+**Results on 13 Dec 2026** (development build, SM-G960U1): all four JavaScript paths reported; the fake-data event had 0 hits for every word above; no IP; ids present; first email about 1 minute after the error, with two errors batched in one digest; the offline error arrived after reconnecting. The city finding led to rule 8, then re-checked clean.
+
+## 7. If the DSN leaks or must change
+
+The DSN is not a password: it can only **send** reports, it cannot read anything, and it is inside every app bundle by design. A leaked DSN can at worst send junk that uses up the quota. To replace it:
+
+1. Sentry → Settings → Projects → `kharis-care-mobile` → **Client Keys (DSN)** → generate a new key.
+2. Put the new DSN in `mobile/.env.local` (never in chat or in git). Check the host is `ingest.de.sentry.io`.
+3. Restart Metro with `--clear`; for a release build, rebuild the app and ship it.
+4. Once phones run the new build, **disable** the old key on the same page.
+
+## 8. Known limits and deferred items
+
+- **Native crash proof** needs a release build. The test buttons exist only in development builds, so this needs its own small task (a release build with a safe trigger).
+- **Readable stack traces in release builds** need source maps uploaded to Sentry, which needs an auth token (a secret). Not in this task. The Sentry Expo config plugin (which adds the upload step to the build) was **removed** from `app.json` for the same reason; it comes back with the source-maps task.
+- **iOS**: not built yet; it needs a Mac or EAS Build, plus the config plugin above.
+- **Off on purpose:** release health (sessions), performance tracing, session replay, logs. Any of them needs a new decision, because each sends more data.
+- **Email subject** shows the issue number and title, not the level; the level (`error`, `fatal`) is in the body.
+- **npm audit**: 6 moderate findings in `mobile`, all build-time tools that never ship in the app: the 3 already accepted (`minimatch` via Expo) and 3 new ones (`glob` via `@sentry/bundler-plugins`, pulled in by the Sentry SDK). Accepted on 13 Dec 2026. **Never run `npm audit fix --force`**: it would downgrade Sentry and Expo. `@sentry/cli`'s install script was not run (only needed for source maps).
+- **Package updates waiting** (for a planner task): `@sentry/react-native` is at the Expo pin ~8.28.1 (8.39.0 exists), and Expo reports other patch updates. Re-check with `npx expo install --check` first.
+- **Masks are copied** in [web/lib/sentry-scrub.ts](../../web/lib/sentry-scrub.ts). A change to one must be made in the other, and in the dashboard rules (section 3).
