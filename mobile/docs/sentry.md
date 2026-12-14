@@ -50,7 +50,7 @@ Also switched off: screenshots, view hierarchy, session tracking (release health
 
 **Native crashes bypass layer 1.** A crash in Android's own code (not JavaScript) is written by Sentry's Android library, not by our JavaScript, so `beforeSend` never sees it. It still carries our user id and agency id (they are copied to the native side) and it is scrubbed by layer 2. Native crash reporting is on by the owner's decision (13 Dec 2026), because hearing about crashes matters more than the small extra risk.
 
-**Errors while the screen is being drawn.** React Native sends these straight past Sentry's normal catcher, so without help they would be missed (CodeRabbit found this; fixed in review). The root screen is wrapped in Sentry's error boundary (`Sentry.withErrorBoundary` in [src/app/_layout.tsx](../src/app/_layout.tsx)). It reports the error and shows "Something went wrong. Notes already saved stay on this phone." with a **Try again** button that draws the app again. `Sentry.wrap` around it only adds Sentry's touch and profiling helpers; it is not an error boundary in this SDK version.
+**Errors while the screen is being drawn.** React Native sends these straight past Sentry's normal catcher, so without help they would be missed (CodeRabbit found this; fixed in review). The root screen is wrapped in Sentry's error boundary (`Sentry.withErrorBoundary` in [src/app/_layout.tsx](../src/app/_layout.tsx)). It reports the error and shows "Something went wrong. Notes already saved stay on this phone." with a **Try again** button that draws the app again. `Sentry.wrap` around it only adds Sentry's touch and profiling helpers; it is not an error boundary in this SDK version. The fallback also hides the splash screen, in case the very first screen throws at start-up (not tested on the phone; it cannot easily be recreated). The sign-in queue is shared by every copy of the root screen, so the copy drawn by **Try again** waits for any work the crashed copy left running (tested 14 Dec 2026: the notes came back and a new note uploaded).
 
 **Never block care.** If the DSN is missing, or its host is not the EU one, Sentry simply stays off and the app works normally. Apart from the fallback screen above (which replaces a blank or frozen screen), Sentry never shows anything to the user, and the code never logs to the console.
 
@@ -76,7 +76,7 @@ All of these are in Sentry's web dashboard. The free plan allows them all.
 | 6 | Replace with `[row]` | `Failing row contains \(.*\)` | `$string` | Postgres row text |
 | 7 | Mask | Credit card numbers | `$string` | added by the owner |
 | 8 | Replace with `Bearer [token]` | `(?i)\bBearer\s+\S+` | `$string` | tokens not in JWT form |
-| 9 | Replace with `?[query]` | `\?[A-Za-z0-9_.~%-]+=[^\s"']*` | `$string` | the query part of web addresses |
+| 9 | Replace with `?[query]` | `\?[^\s"']+` | `$string` | any query part of a web address, with or without `=` (widened after the second review) |
 | 10 | Replace with `[key]` | `Key \([^)]*\)=\(.*\)` | `$string` | Postgres `Key (...)=(...)` details |
 | 11 | Remove | Anything | `$user.geo.**` | see below |
 
@@ -145,4 +145,5 @@ The DSN is not a password: it can only **send** reports, it cannot read anything
 - **npm audit**: 6 moderate findings in `mobile`, all build-time tools that never ship in the app: the 3 already accepted (`minimatch` via Expo) and 3 new ones (`glob` via `@sentry/bundler-plugins`, pulled in by the Sentry SDK). Accepted on 13 Dec 2026. **Never run `npm audit fix --force`**: it would downgrade Sentry and Expo. `@sentry/cli`'s install script was not run (only needed for source maps).
 - **Package updates waiting** (for a planner task): `@sentry/react-native` is at the Expo pin ~8.28.1 (8.39.0 exists), and Expo reports other patch updates. Re-check with `npx expo install --check` first.
 - **Masks are copied** in [web/lib/sentry-scrub.ts](../../web/lib/sentry-scrub.ts). A change to one must be made in the other, and in the dashboard rules (section 3).
+- **While the fallback screen shows, nothing listens for sign-in changes.** A sign-out in that window is picked up only after **Try again**, and reports in that window still carry the ids of the person on that phone. Accepted: fixing it needs a listener outside React.
 - **Dashboard rules repeat every code mask except one:** the "32 or more letters and digits becomes `[token]`" mask. Sentry's rule regex cannot say "except uuids", so copying it would also hide our ids. A native crash message holding a long key would therefore reach Sentry unmasked.

@@ -46,6 +46,13 @@ const MIN_LOADING_MS = 500;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// Shared by every copy of RootLayout (the error boundary's Try again makes
+// a new copy), so a new copy's work always waits for the old copy's.
+// Handles one event at a time, in order.
+let queue: Promise<void> = Promise.resolve();
+// The user whose identity is resolved and whose sync is running.
+let activeUserId: string | null = null;
+
 function RootLayout() {
   const colorScheme = useColorScheme();
   const segments = useSegments();
@@ -56,10 +63,6 @@ function RootLayout() {
 
   // The phase as the event handlers see it (state would be stale there).
   const phaseRef = useRef<Phase>('starting');
-  // The user whose identity is resolved and whose sync is running.
-  const activeUserId = useRef<string | null>(null);
-  // Handles one event at a time, in order.
-  const queue = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     function setPhase(next: Phase) {
@@ -86,7 +89,7 @@ function RootLayout() {
       // The loading screen only when someone was actually signed in (not
       // after a refused identity check, and not at start-up).
       const show = phaseRef.current === 'signed_in';
-      activeUserId.current = null;
+      activeUserId = null;
       // Always, even when unsent notes stay on the phone.
       clearSentryIdentity();
       await withLoading(show, 'Signing out…', async () => {
@@ -109,7 +112,12 @@ function RootLayout() {
         return;
       }
       const userId = session.user.id;
-      if (activeUserId.current === userId) return; // Already set up.
+      if (activeUserId === userId) {
+        // Already set up (a repeat event, or a new copy after Try again):
+        // just show the app.
+        setPhase('signed_in');
+        return;
+      }
       try {
         // Just signed in: show the loading screen. At start-up the splash
         // screen is still up, so no loading screen.
@@ -119,7 +127,7 @@ function RootLayout() {
           setSentryIdentity(identity.userId, identity.agencyId);
           await startSync();
         });
-        activeUserId.current = userId;
+        activeUserId = userId;
         setNotice(null);
         setPhase('signed_in');
       } catch (e) {
@@ -144,7 +152,7 @@ function RootLayout() {
 
     const { data } = supabase.auth.onAuthStateChange((event, session) => {
       setTimeout(() => {
-        queue.current = queue.current
+        queue = queue
           .then(() => handleEvent(event, session))
           .catch(() => {
             // Never let one failed event stop the queue.
@@ -198,6 +206,11 @@ function RootLayout() {
 // text: it could hold data. Try again draws the app afresh.
 function ErrorFallback({ onRetry }: { onRetry: () => void }) {
   const dark = useColorScheme() === 'dark';
+  // If the very first screen throws, RootLayout never hides the splash
+  // screen, so the fallback does it (safe when it is already hidden).
+  useEffect(() => {
+    SplashScreen.hideAsync().catch(() => {});
+  }, []);
   return (
     <View style={[styles.loading, { backgroundColor: dark ? '#000000' : '#ffffff' }]}>
       <Text style={[styles.loadingText, { color: dark ? '#f2f2f2' : '#111111' }]}>
