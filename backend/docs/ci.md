@@ -34,12 +34,14 @@ If a change to the workflow seems to need a secret, stop: the tests must stay ru
 | What | Pinned to | Why |
 |---|---|---|
 | `actions/checkout` | v7.0.1, commit `3d3c42e5aac5ba805825da76410c181273ba90b1` | A tag can be moved; a full commit SHA cannot. The version is in a comment next to it. |
-| Supabase CLI | 3.5.0, from `backend/package-lock.json` | `npm ci` installs exactly the lockfile's version and checks its integrity hash. The same CLI as on the laptop. |
+| Supabase CLI | 3.6.0, from `backend/package-lock.json` | `npm ci` installs exactly the lockfile's version and checks its integrity hash. The same CLI as on the laptop. |
 | Runner | `ubuntu-24.04` | A fixed image, so the machine does not change when GitHub moves `ubuntu-latest`. |
 
 **Why not the Supabase setup action** (`supabase/setup-cli`): it is a composite action that pulls in two more actions and downloads its own packages on every run. Installing from our lockfile means the only third-party action is `actions/checkout`. (The owner's decision, 2026-12-12.)
 
-**Updating the CLI** (the 3.6.0 update is its own task): update `supabase` in `backend/package.json` and `backend/package-lock.json` on a branch, run `db reset` and `test db` locally, push; CI follows the lockfile by itself.
+**Updating the CLI:** on its own branch, run `npm update supabase` in `backend` (this moves the lockfile only, because `package.json` allows any 3.x), stop the stack before and start it after, then run `db reset` and `test db` locally and push. CI follows the lockfile by itself. Done for 3.5.0 → 3.6.0 in Task 12b (14 Dec 2026), after checking the release notes.
+
+**Local gotcha (3.6.0):** `supabase link` saves the hosted project's service versions in `backend/supabase/.temp/` (gitignored). Its `rest-version` file held `v17.1`, which is not a real PostgREST version. CLI 3.6.0 tried to download that image locally and `supabase start` failed ("postgrest:v17.1 not found"). Fix: rename the file (`Rename-Item supabase\.temp\rest-version rest-version.bak`), and the CLI uses its default PostgREST image. A future `supabase link` writes the bad file again. CI is not affected, because it has no `.temp` folder.
 
 **Updating `actions/checkout`:** find the release on GitHub (`github.com/actions/checkout/releases`), look up the commit its tag points to (`https://api.github.com/repos/actions/checkout/git/ref/tags/<tag>`; if the result says `"type": "tag"`, follow its `url` once more to reach the commit), and replace both the SHA and the version comment. Never pin to a tag name alone.
 
@@ -100,4 +102,4 @@ Both lines sit inside the test's transaction, so nothing really changed; both we
 
 The same method works for any future check: add the line, run `npx supabase test db`, see the failure, remove the line by hand (not with `git checkout` if the file is not committed yet).
 
-Still to do: a deliberately failing test on a throwaway branch, pushed as a pull request, to see the check turn red on GitHub; then delete the branch without merging.
+Proven on GitHub too, after PR #17 was merged: a throwaway branch `throwaway-red-check` with a one-test file that always fails (`RED01 deliberate failure: CI must turn red`), opened as draft pull request #18. Database tests run #7 failed on "Run the pgTAP tests" only (Files=23, Tests=773, Result: FAIL; the 22 real files were all ok), and "Stop the stack" still ran. #18 was closed without merging and the branch deleted.
