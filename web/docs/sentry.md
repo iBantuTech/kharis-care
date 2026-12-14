@@ -62,7 +62,7 @@ Start `npm run dev` in `web`, open `http://localhost:3000/dev/sentry-test` and p
 
 - All five buttons reported; five issues in `kharis-care-web`.
 - One digest email "5 new alerts" arrived at 11:51 PM for errors made between 11:48:36 and 11:49:11 PM: about 2 to 3 minutes.
-- Fake-data event: 0 hits for every test word; Sentry's server rule 4 also acted (`organization:3` in `_meta`); location emptied by the geo rule (rule 11); one breadcrumb (a page change).
+- Fake-data event: 0 hits for every test word; Sentry's server rule 4 also acted (`organization:3` in `_meta`); location emptied by the geo rule (rule 12); one breadcrumb (a page change).
 - Server event: request holds only the address and `POST`; no headers, cookies, machine name, user or IP.
 - Page-crash event: reported with `handled: no`; tags `app`, `screen`, `environment`, `release` only.
 - Production build: the test page and route are absent (0 files for every marker); the real setup is present.

@@ -78,9 +78,11 @@ All of these are in Sentry's web dashboard. The free plan allows them all.
 | 8 | Replace with `Bearer [token]` | `(?i)\bBearer\s+\S+` | `$string` | tokens not in JWT form |
 | 9 | Replace with `?[query]` | `\?[^\s"']+` | `$string` | any query part of a web address, with or without `=` (widened after the second review) |
 | 10 | Replace with `[key]` | `Key \([^)]*\)=\(.*\)` | `$string` | Postgres `Key (...)=(...)` details |
-| 11 | Remove | Anything | `$user.geo.**` | see below |
+| 11 | Replace with `[url-with-fragment]` | `(?i)\bhttps?://[^\s"'#]*#[^\s"']*` | `$string` | web addresses with a `#fragment` (added after the third review; the whole address is replaced) |
+| 12 | Remove | Anything | `$user.geo.**` | see below |
+| 13 | Replace with `[token]` | `[A-Za-z0-9_]{32,}` | `$error.value \|\| $message` | long key-like values (added after the third review); never touches uuids, because their parts are at most 12 characters |
 
-Rules 8 to 10 were added after code review (14 Dec 2026): native crashes skip the phone's masks, so the dashboard repeats them. Rule 11 was added during testing. Sentry's servers look up a **city** from the connection address when an event arrives and keep it in `user.geo` even with IP storage off. Next to a user id, a carer's city is location data. With rule 11 the city, region and country arrive empty (checked in the event JSON).
+Rules 8 to 10, 11 and 13 were added after code review (14 Dec 2026): native crashes skip the phone's masks, so the dashboard repeats them. Rule 12 was added during testing. Sentry's servers look up a **city** from the connection address when an event arrives and keep it in `user.geo` even with IP storage off. Next to a user id, a carer's city is location data. With rule 12 the city, region and country arrive empty (checked in the event JSON).
 
 In an event's `_meta`, `organization:N` is Sentry's internal number for a rule, not its place in this list (the geo rule shows as `organization:7`).
 
@@ -118,11 +120,11 @@ An email only comes for a **new** issue or a regression. Pressing the same test 
 
 Running Metro on this laptop (7.8 GB of memory): stop Gradle (`.\gradlew.bat --stop` in `mobile\android`) and Docker Desktop first, then `npx expo start --dev-client --localhost --max-workers 2 --clear`. Without that the bundler ran out of memory.
 
-**Reading the raw event.** Open the issue, click **JSON** next to the event id, and search (Ctrl+F) for `test.local`, `eyJ`, `fakebearer`, `fake-value`, `fake-123`, `QQ 12`, `fake note`, `FAKE-CONSOLE-MARKER`: each must be **0 hits**. There must be no `ip_address`; `sdk.settings.infer_ip` must be `never`; `user` must hold only `id` (and an empty `geo`); `_meta` shows where Sentry's server rules acted (for example `organization:3` for rule 4, `organization:7` for the geo rule 11).
+**Reading the raw event.** Open the issue, click **JSON** next to the event id, and search (Ctrl+F) for `test.local`, `eyJ`, `fakebearer`, `fake-value`, `fake-123`, `QQ 12`, `fake note`, `FAKE-CONSOLE-MARKER`: each must be **0 hits**. There must be no `ip_address`; `sdk.settings.infer_ip` must be `never`; `user` must hold only `id` (and an empty `geo`); `_meta` shows where Sentry's server rules acted (for example `organization:3` for rule 4, `organization:7` for the geo rule 12).
 
 **Offline.** An error made with no network is kept on the phone and sent when the network returns, without restarting the app (tested: airplane mode, button, reconnect, the event arrived). The SDK keeps up to 30 unsent reports.
 
-**Results on 13 Dec 2026** (development build, SM-G960U1): all four JavaScript paths reported; the fake-data event had 0 hits for every word above; no IP; ids present; first email about 1 minute after the error, with two errors batched in one digest; the offline error arrived after reconnecting. The city finding led to rule 11, then re-checked clean.
+**Results on 13 Dec 2026** (development build, SM-G960U1): all four JavaScript paths reported; the fake-data event had 0 hits for every word above; no IP; ids present; first email about 1 minute after the error, with two errors batched in one digest; the offline error arrived after reconnecting. The city finding led to rule 12, then re-checked clean.
 
 **Results on 14 Dec 2026** (after the review fixes): **Crash while drawing** showed the fallback screen and made issue MOBILE-4; the email arrived about 10 to 20 seconds after the error; user id only, `agency_id` present, geo emptied, breadcrumbs only app lifecycle and navigation.
 
@@ -145,5 +147,5 @@ The DSN is not a password: it can only **send** reports, it cannot read anything
 - **npm audit**: 6 moderate findings in `mobile`, all build-time tools that never ship in the app: the 3 already accepted (`minimatch` via Expo) and 3 new ones (`glob` via `@sentry/bundler-plugins`, pulled in by the Sentry SDK). Accepted on 13 Dec 2026. **Never run `npm audit fix --force`**: it would downgrade Sentry and Expo. `@sentry/cli`'s install script was not run (only needed for source maps).
 - **Package updates waiting** (for a planner task): `@sentry/react-native` is at the Expo pin ~8.28.1 (8.39.0 exists), and Expo reports other patch updates. Re-check with `npx expo install --check` first.
 - **Masks are copied** in [web/lib/sentry-scrub.ts](../../web/lib/sentry-scrub.ts). A change to one must be made in the other, and in the dashboard rules (section 3).
-- **While the fallback screen shows, nothing listens for sign-in changes.** A sign-out in that window is picked up only after **Try again**, and reports in that window still carry the ids of the person on that phone. Accepted: fixing it needs a listener outside React.
-- **Dashboard rules repeat every code mask except one:** the "32 or more letters and digits becomes `[token]`" mask. Sentry's rule regex cannot say "except uuids", so copying it would also hide our ids. A native crash message holding a long key would therefore reach Sentry unmasked.
+- **While the fallback screen shows, nothing listens for sign-in changes.** A sign-out in that window is picked up only after **Try again**, and reports in that window still carry the ids of the person on that phone. Accepted: fixing it needs a listener outside React. Such a sign-out also delays the local clean-up (stop sync, clear local data and the cached identity): it runs when **Try again** is pressed or at the next app start, which find no session and take the normal sign-out path. No access risk: the notes screens are hidden, and PowerSync gets no credentials without a session.
+- **The long-key mask is copied only in part** (rule 13). It covers the error text and the message, not every field: Sentry's own long ids (event and trace ids, native build ids) are deliberately not scanned, so native crash handling keeps working. A key with a hyphen in it splits into shorter pieces and still escapes the dashboard rule.
