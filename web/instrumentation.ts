@@ -14,9 +14,10 @@ import * as Sentry from '@sentry/nextjs';
 import { cleanBreadcrumb, cleanEvent, EU_DSN, MAX_BREADCRUMBS, MAX_TEXT } from '@/lib/sentry-scrub';
 import { version } from '@/package.json';
 
-// Console lines never become breadcrumbs. (Tracing stays off because no
-// tracesSampleRate is set.)
-const UNWANTED_INTEGRATIONS = new Set(['Console']);
+// Console lines never become breadcrumbs, and no session counts are kept
+// (ProcessSession, and the request sessions inside Http). Tracing stays off
+// because no tracesSampleRate is set.
+const UNWANTED_INTEGRATIONS = new Set(['Console', 'ProcessSession', 'Http']);
 
 export function register(): void {
   const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
@@ -39,7 +40,15 @@ export function register(): void {
       stackFrameVariables: false,
     },
 
-    integrations: (defaults) => defaults.filter((integration) => !UNWANTED_INTEGRATIONS.has(integration.name)),
+    integrations: (defaults) => {
+      const kept = defaults.filter((integration) => !UNWANTED_INTEGRATIONS.has(integration.name));
+      // Http keeps each request's errors apart; put it back on Node with
+      // sessions off. (The edge runtime has no Http integration.)
+      if (process.env.NEXT_RUNTIME === 'nodejs') {
+        kept.push(Sentry.httpIntegration({ disableIncomingRequestSpans: true, sessions: false }));
+      }
+      return kept;
+    },
     sendClientReports: false,
 
     maxBreadcrumbs: MAX_BREADCRUMBS,

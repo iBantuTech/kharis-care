@@ -16,7 +16,7 @@
 // Writes no data and logs nothing itself, except the one fake console line
 // in the Sentry tests below.
 //
-// Sentry tests (Task 12): four buttons that make errors on purpose, to
+// Sentry tests (Task 12): five buttons that make errors on purpose, to
 // prove the alert email arrives and that lib/sentry.ts masks what it must.
 // Every value in them is made up.
 
@@ -136,10 +136,17 @@ const FAKE_DATA_MESSAGE =
   'NI QQ 12 34 56 C, ' +
   'Failing row contains (fake note text)';
 
+// Throws while drawing, so the error boundary in app/_layout.tsx reports
+// it and shows its fallback screen.
+function CrashWhileDrawing(): never {
+  throw new Error('Kharis test error (mobile, render)');
+}
+
 function SentryTests() {
   const dark = useColorScheme() === 'dark';
   const text = dark ? '#f2f2f2' : '#111111';
   const [sent, setSent] = useState<string | null>(null);
+  const [crash, setCrash] = useState(false);
 
   function sendPlain() {
     const id = Sentry.captureException(new Error('Kharis test error (mobile)'));
@@ -171,6 +178,7 @@ function SentryTests() {
     ['Send a test error', sendPlain],
     ['Send a test error with fake personal data', sendFakeData],
     ['Throw an unhandled error', throwUnhandled],
+    ['Crash while drawing', () => setCrash(true)],
     ['Native crash (closes the app)', crashNative],
   ];
 
@@ -187,6 +195,7 @@ function SentryTests() {
         </Pressable>
       ))}
       {sent ? <Text style={[styles.info, { color: text }]}>{sent}</Text> : null}
+      {crash ? <CrashWhileDrawing /> : null}
     </View>
   );
 }

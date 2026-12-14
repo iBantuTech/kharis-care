@@ -10,10 +10,11 @@
 // and then the notes and the identity copy both stay on the phone.
 
 //
-// Error reporting (Task 12): Sentry starts before anything else, the whole
-// app is wrapped so drawing errors are reported, the user and agency ids
-// are set at sign-in and cleared at sign-out, and the screen tag follows
-// the route pattern. What may be sent is decided in lib/sentry.ts.
+// Error reporting (Task 12): Sentry starts before anything else, an error
+// boundary reports errors thrown while drawing any screen and shows a plain
+// fallback, the user and agency ids are set at sign-in and cleared at
+// sign-out (or when setting up fails), and the screen tag follows the route
+// pattern. What may be sent is decided in lib/sentry.ts.
 
 import { clearSentryIdentity, initSentry, setSentryIdentity, setSentryScreen } from '@/lib/sentry';
 
@@ -23,7 +24,7 @@ import type { AuthChangeEvent, Session } from '@supabase/supabase-js';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
 import { SignIn } from '@/components/sign-in';
 import { clearIdentity, IdentityError, resolveIdentity } from '@/lib/identity';
@@ -122,6 +123,9 @@ function RootLayout() {
         setNotice(null);
         setPhase('signed_in');
       } catch (e) {
+        // Setting up failed: take the ids back now, not when the sign-out
+        // event arrives.
+        clearSentryIdentity();
         setNotice(e instanceof IdentityError ? e.message : GENERIC_PROBLEM);
         // Sign out on this phone only (works offline). This fires a
         // SIGNED_OUT event, which runs handleSignedOut through the queue.
@@ -190,10 +194,37 @@ function RootLayout() {
   );
 }
 
-// Sentry.wrap reports errors thrown while drawing any screen.
-export default Sentry.wrap(RootLayout);
+// Shown instead of the app when a screen throws while drawing. No error
+// text: it could hold data. Try again draws the app afresh.
+function ErrorFallback({ onRetry }: { onRetry: () => void }) {
+  const dark = useColorScheme() === 'dark';
+  return (
+    <View style={[styles.loading, { backgroundColor: dark ? '#000000' : '#ffffff' }]}>
+      <Text style={[styles.loadingText, { color: dark ? '#f2f2f2' : '#111111' }]}>
+        Something went wrong. Notes already saved stay on this phone.
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onRetry}
+        style={[styles.retry, { backgroundColor: dark ? '#8ab4ff' : '#1f5fbf' }]}>
+        <Text style={[styles.retryText, { color: dark ? '#000000' : '#ffffff' }]}>Try again</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+// The error boundary reports errors thrown while drawing (React Native
+// sends them past Sentry's global handler, so without it they would be
+// missed). Sentry.wrap adds Sentry's touch and profiling helpers only.
+export default Sentry.wrap(
+  Sentry.withErrorBoundary(RootLayout, {
+    fallback: ({ resetError }) => <ErrorFallback onRetry={resetError} />,
+  }),
+);
 
 const styles = StyleSheet.create({
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
   loadingText: { fontSize: 20, fontWeight: '600', textAlign: 'center' },
+  retry: { minHeight: 48, paddingHorizontal: 24, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  retryText: { fontSize: 18, fontWeight: '600' },
 });

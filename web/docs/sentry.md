@@ -18,7 +18,7 @@ Fake data only, in tests and in this document.
 |---|---|
 | [lib/sentry-scrub.ts](../lib/sentry-scrub.ts) | All the rules: the EU host check, the text masks, the allowlist that rebuilds every event, the breadcrumb filter. Imports types only, so it is safe in the browser, Node and the edge runtime. Starts nothing |
 | [instrumentation-client.ts](../instrumentation-client.ts) | Starts Sentry in the **browser**, before the page becomes usable. Sets the `screen` tag on the first page and on every page change (`onRouterTransitionStart`) |
-| [instrumentation.ts](../instrumentation.ts) | Starts Sentry on the **server** (`register`, Node and edge) and sends every failed server request to Sentry (`onRequestError`) |
+| [instrumentation.ts](../instrumentation.ts) | Starts Sentry on the **server** (`register`, Node and edge) and sends every failed server request to Sentry (`onRequestError`). Keeps no session counts: `ProcessSession` is removed, and the HTTP part (which keeps each request's errors apart) is added back on Node with sessions off. The edge runtime has no HTTP part |
 | [app/global-error.tsx](../app/global-error.tsx) | The last-resort error screen. When a page crashes while drawing, Next.js catches the error itself to show this screen; this file tells Sentry once. Shows "Something went wrong." and a Try again button, never the error text |
 | [next.config.ts](../next.config.ts) | Only the development server treats `.dev.tsx` and `.dev.ts` files as pages and routes (section 4) |
 
@@ -34,7 +34,7 @@ The same rule as mobile: **IDs only**. What differs:
 - **Breadcrumbs:** page changes only (`from` and `to`, without query). Never console lines, clicks (they can carry on-screen text), or fetch and xhr calls (their addresses can carry tokens).
 - **Tags:** `app` (`web`), `screen` (the page path), `agency_id` (not yet set, see section 6), and on the server `runtime`.
 
-Switched off: `dataCollection` is all off (user info, cookies, headers, bodies, query parameters, GraphQL data, local variables). Performance tracing (no `tracesSampleRate`; the SDK's tracing integration is also removed), browser sessions (release health), console capture, session replay, the tunnel, client reports. The Sentry build wrapper (`withSentryConfig`) is not used, because it brings source-map upload; that is why the code names the release itself.
+Switched off: `dataCollection` is all off (user info, cookies, headers, bodies, query parameters, GraphQL data, local variables). Performance tracing (no `tracesSampleRate`; the SDK's tracing integration is also removed), browser sessions (release health), server session counts (`ProcessSession` and per-request sessions; found by CodeRabbit in review), console capture, session replay, the tunnel, client reports. The Sentry build wrapper (`withSentryConfig`) is not used, because it brings source-map upload; that is why the code names the release itself.
 
 ## 3. Same as mobile
 
@@ -62,10 +62,11 @@ Start `npm run dev` in `web`, open `http://localhost:3000/dev/sentry-test` and p
 
 - All five buttons reported; five issues in `kharis-care-web`.
 - One digest email "5 new alerts" arrived at 11:51 PM for errors made between 11:48:36 and 11:49:11 PM: about 2 to 3 minutes.
-- Fake-data event: 0 hits for every test word; Sentry's server rule 4 also acted (`organization:3` in `_meta`); location emptied by rule 8; one breadcrumb (a page change).
+- Fake-data event: 0 hits for every test word; Sentry's server rule 4 also acted (`organization:3` in `_meta`); location emptied by the geo rule (rule 11); one breadcrumb (a page change).
 - Server event: request holds only the address and `POST`; no headers, cookies, machine name, user or IP.
 - Page-crash event: reported with `handled: no`; tags `app`, `screen`, `environment`, `release` only.
 - Production build: the test page and route are absent (0 files for every marker); the real setup is present.
+- After the review fix (14 Dec 2026, afternoon): the production build was clean (`/` and `/_not-found`) and `sessions: false` was found in the Node server code. The server error still reported, to WEB-5, with the address and `POST` only. The issue had been resolved, so it came back as a regression and emailed within about a minute. A regression sends two emails: the alert rule's, and Sentry's own "Error has regressed" workflow notice (it can be turned off under the account's Notifications → Workflow).
 
 ## 6. Open items
 
