@@ -31,11 +31,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { getCachedIdentity, type Identity } from '@/lib/identity';
 import {
   prepareSignOut,
-  queuedNoteIds,
   removeAcceptedCopies,
   SavingClosedError,
   saveNote,
   startSync,
+  unfiledNoteIds,
   waitingUploadCount,
 } from '@/lib/powersync/database';
 import type { HeldNoteRow, SyncProbeRow } from '@/lib/powersync/schema';
@@ -124,12 +124,13 @@ export default function NotesScreen() {
   const [problem, setProblem] = useState<string | null>(null);
   // null until the first count is known: sign-out stays disabled until then.
   const [waiting, setWaiting] = useState<number | null>(null);
-  // Ids of notes still in the upload queue (for the labels), and the list
-  // they were read for.
-  const [queue, setQueue] = useState<{ ids: Set<string>; notes: readonly NoteRow[] | null }>({
-    ids: new Set(),
-    notes: null,
-  });
+  // Ids of notes still in the upload queue and of rejected ones (for the
+  // labels), and the list they were read for.
+  const [queue, setQueue] = useState<{
+    ids: Set<string>;
+    rejected: Set<string>;
+    notes: readonly NoteRow[] | null;
+  }>({ ids: new Set(), rejected: new Set(), notes: null });
 
   useEffect(() => {
     getCachedIdentity().then(setIdentity);
@@ -139,11 +140,11 @@ export default function NotesScreen() {
   // the sync status or the list changes.
   useEffect(() => {
     let current = true;
-    Promise.all([waitingUploadCount(), queuedNoteIds()])
-      .then(([count, ids]) => {
+    Promise.all([waitingUploadCount(), unfiledNoteIds()])
+      .then(([count, { queued, rejected }]) => {
         if (!current) return;
         setWaiting(count);
-        setQueue({ ids, notes });
+        setQueue({ ids: queued, rejected, notes });
       })
       .catch(() => {
         if (current) setWaiting(null);
@@ -319,9 +320,11 @@ export default function NotesScreen() {
         renderItem={({ item }) => {
           // Four honest states. A note the server's copy of which has not
           // arrived counts as waiting until the queue has been read for this
-          // very list, so a new note never looks uploaded, even briefly.
+          // very list, so a new note never looks uploaded, even briefly. So
+          // does a note just rejected, until the list catches up.
           const inQueue =
-            queue.ids.has(item.id) || (!item.created_at && queue.notes !== notes);
+            queue.ids.has(item.id) ||
+            (!item.created_at && (queue.notes !== notes || queue.rejected.has(item.id)));
           const state = item.state
             ? { text: 'Rejected', style: styles.rejectedLabel }
             : inQueue

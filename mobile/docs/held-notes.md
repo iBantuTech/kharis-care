@@ -88,11 +88,13 @@ Defined in `src/lib/powersync/schema.ts`. It is **local-only**: PowerSync never 
 | The app signs the user out (deactivated, or the session ended) | Kept, and hidden until the same user signs in again | Kept |
 | A different user signs in | Cleared before that user sees the list | That user is refused while there are any |
 
+**When the app signs the user out, the ordinary synced notes are cleared**, and only the rejected copies stay. If a note is still waiting in the upload queue, nothing is cleared.
+
 **Sign-out blocked by a `not_sent` note:** "You cannot sign out yet. A note that could not be sent is only on this phone."
 
 **A different user refused:** "This phone holds notes from another user that have not reached the server. That user must sign in on this phone first, or speak to their manager."
 
-**A deactivated carer who opens the app with unsent notes:** the app sends the waiting notes first, then signs them out. The server puts those notes on the shelf. If sending fails, the notes stay on the phone and the next sign-in tries again. This is in `src/lib/identity.ts`.
+**A deactivated carer who opens the app with unsent notes:** the app sends the waiting notes first, then signs them out. The server puts those notes on the shelf. If sending fails, the notes stay on the phone and the next sign-in tries again. The app waits **30 seconds** at most (the owner's decision, 2026-12-16): then it cancels the request, waits for the upload to stop, and signs out. If the server already had the cancelled note, sending it again creates no duplicate. This is in `src/lib/identity.ts` and `sendWaitingNotes()` in `src/lib/powersync/database.ts`.
 
 ## 6. Logging and Sentry
 
@@ -155,6 +157,8 @@ The deactivation, the decisions and the reactivation were run in the SQL editor 
 - **A deactivated carer cannot read their rejected notes** once the app has signed them out.
 - **Rejected note text stays in the phone's storage while the carer is signed out.** On the data-protection list, to settle before real data.
 - **A full shelf makes notes wait.** With 100 held notes for one author, the next note that would be held is retried, and the notes behind it wait too.
+
+- **Going back to an app version from before Task 13b is not safe while a note is marked "could not be sent".** The old version does not know about these copies: it would allow sign-out and never show them. First check on the current version that no note is waiting or could not be sent.
 
 **Not tested on the phone:** `access_changed` and `agency_contained`. They use the same path as `author_not_active`. The race behind `access_changed` needs the planned two-connection script.
 

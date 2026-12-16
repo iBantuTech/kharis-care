@@ -6,8 +6,9 @@
 // just after (setTimeout) and one at a time (a small queue).
 //
 // Notes that exist only on this phone are never deleted (the user's
-// decision, 2026-12-12): on sign-out, clearLocalData() refuses while there
-// are any, and then the notes and the identity copy both stay on the phone.
+// decision, 2026-12-12). On sign-out, clearLocalData() clears nothing while
+// any wait in the upload queue; a rejected note that was not sent is kept
+// while the synced notes are cleared. Either way the identity copy stays.
 // Rejected notes the server holds are cleared when the user taps Sign out,
 // and kept for that same user when the app signs them out (Task 13b).
 //
@@ -102,11 +103,12 @@ function RootLayout() {
       await withLoading(show, 'Signing out…', async () => {
         try {
           await stopSync();
-          // Refuses while notes exist only on this phone: then the notes and
-          // the identity copy stay, and only the same user can sign in again.
+          // Refuses while notes wait in the upload queue: then everything
+          // and the identity copy stay, and only the same user can sign in.
           const keptHeld = await clearLocalData({ keepHeld: !wasSignOutChosen() });
-          // While held notes stay, so does the record of whose they are: a
-          // different user's sign-in clears them first (identity.ts).
+          // While rejected notes stay, so does the record of whose they are.
+          // A different user's sign-in clears the held ones first, and is
+          // refused while any was not sent (identity.ts).
           if (!keptHeld) await clearIdentity();
         } catch {
           // Keep everything that is left. Nothing is logged here.

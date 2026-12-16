@@ -8,6 +8,8 @@
 // and clearLocalData() refuses too, so no other path can wipe them.
 // A rejected note in state 'not_sent' counts the same way (Task 13b): this
 // phone has the only copy. A 'held' one does not: the server has it.
+// When the app itself signs someone out, clearLocalData() still clears the
+// synced notes and keeps the rejected ones.
 //
 // The save gate (after review, 2026-12-12): saveNote() is the only way to
 // add a note. Before the upload queue is counted for sign-out or clearing,
@@ -76,12 +78,10 @@ export async function saveNote(input: {
   }
 }
 
-// Closes the gate, lets saves in progress finish, then counts the notes
-// that exist only on this phone.
-async function closeGateAndCount(): Promise<number> {
+// Closes the gate and lets saves in progress finish. Count after this.
+async function closeGate(): Promise<void> {
   gateClosed = true;
   await waitForSavesInProgress();
-  return onlyOnPhoneCount();
 }
 
 // --- Sync -------------------------------------------------------------------
@@ -114,22 +114,47 @@ export async function waitingUploadCount(): Promise<number> {
   return stats.count;
 }
 
-// The ids of the notes still in PowerSync's upload queue. ps_crud is
-// PowerSync's own queue table; only this file reads it.
-export async function queuedNoteIds(): Promise<Set<string>> {
-  const rows = await db.getAll<{ id: string | null }>(
-    "SELECT json_extract(data, '$.id') AS id FROM ps_crud WHERE json_extract(data, '$.type') = 'sync_probe'",
+// The ids of the notes still in PowerSync's upload queue, and of the
+// rejected ones. ONE query on purpose: a refused note is copied to held_notes
+// before it leaves the queue, so it is always in at least one of the two and
+// can never look uploaded. ps_crud is PowerSync's own queue table; only this
+// file reads it.
+export async function unfiledNoteIds(): Promise<{ queued: Set<string>; rejected: Set<string> }> {
+  const rows = await db.getAll<{ id: string | null; rejected: number }>(
+    `SELECT json_extract(data, '$.id') AS id, 0 AS rejected
+       FROM ps_crud WHERE json_extract(data, '$.type') = 'sync_probe'
+     UNION ALL
+     SELECT id, 1 AS rejected FROM held_notes`,
   );
-  return new Set(rows.map((row) => row.id).filter((id): id is string => !!id));
+  const queued = new Set<string>();
+  const rejected = new Set<string>();
+  for (const row of rows) {
+    if (row.id) (row.rejected ? rejected : queued).add(row.id);
+  }
+  return { queued, rejected };
 }
+
+// The longest the app waits for sendWaitingNotes() (the owner's decision,
+// 2026-12-16). React Native sets no network time limit of its own.
+const SEND_LIMIT_MS = 30_000;
 
 // Sends the waiting notes once, without starting sync (Task 13b). For a
 // deactivated user who opens the app again with unsent notes: the server's
 // upload door still takes them and holds them for a decision. Throws when
-// something could not be sent; those notes stay in the queue.
+// something could not be sent in time; those notes stay in the queue.
+// After the limit the request in progress is cancelled, and this returns
+// only once the upload has stopped. If the server already had that note,
+// sending it again later is harmless.
 // Only call it while sync is not running.
 export async function sendWaitingNotes(): Promise<void> {
-  if ((await waitingUploadCount()) > 0) await connector.uploadData(db);
+  if ((await waitingUploadCount()) === 0) return;
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), SEND_LIMIT_MS);
+  try {
+    await connector.uploadData(db, limit.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // --- Rejected notes ------------------------------------------------------------
@@ -164,7 +189,8 @@ export async function removeAcceptedCopies(): Promise<void> {
 // If any do, the gate opens again (sign-out must not go ahead); if none, it
 // stays closed until the next startSync().
 export async function prepareSignOut(): Promise<number> {
-  const waiting = await closeGateAndCount();
+  await closeGate();
+  const waiting = await onlyOnPhoneCount();
   if (waiting > 0) gateClosed = false;
   else signOutChosen = true;
   return waiting;
@@ -183,15 +209,19 @@ export class NotesWaitingError extends Error {
 }
 
 // Disconnect and delete the local rows, so the next user starts empty.
-// Refuses while any note exists only on this phone. The gate stays closed
-// either way: this only runs when nobody is signed in, and startSync()
-// reopens it.
+// The gate stays closed either way: this only runs when nobody is signed in,
+// and startSync() reopens it.
 //
-// keepHeld: true keeps the rejected notes the server holds, so the same user
-// still sees them after signing in again. Returns true when some were kept.
+// keepHeld: true keeps every rejected note, 'not_sent' ones included, so the
+// same user still sees them after signing in again; the synced notes are
+// cleared. Returns true when some were kept.
+//
+// Refuses, and clears nothing, when a note would be lost: while any waits in
+// the upload queue, or (keepHeld: false) while any was not sent.
 export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promise<boolean> {
-  const waiting = await closeGateAndCount();
-  if (waiting > 0) throw new NotesWaitingError(waiting);
+  await closeGate();
+  const wouldBeLost = keepHeld ? await waitingUploadCount() : await onlyOnPhoneCount();
+  if (wouldBeLost > 0) throw new NotesWaitingError(wouldBeLost);
   // clearLocal: false leaves the local-only table (held_notes) alone.
   await db.disconnectAndClear({ clearLocal: !keepHeld });
   const row = await db.get<{ n: number }>('SELECT count(*) AS n FROM held_notes');

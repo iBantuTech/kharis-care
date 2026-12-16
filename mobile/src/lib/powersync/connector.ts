@@ -136,6 +136,7 @@ type UploadOutcome = 'stored' | 'duplicate' | 'rejected';
 async function uploadEntry(
   database: CommonPowerSyncDatabase,
   entry: CrudEntry,
+  signal?: AbortSignal,
 ): Promise<UploadOutcome> {
   if (entry.table !== TABLE || entry.op !== UpdateType.PUT) {
     // Cannot happen: the app only ever adds notes. Not a note, so there is
@@ -151,7 +152,7 @@ async function uploadEntry(
   if (!userId) throw new Error('sync_probe upload will retry: no session');
 
   // created_at is not sent: the server sets it.
-  const response = await supabase.rpc('submit_probe_note', {
+  const request = supabase.rpc('submit_probe_note', {
     p_id: entry.id,
     p_agency_id: entry.opData?.agency_id ?? null,
     p_membership_id: entry.opData?.membership_id ?? null,
@@ -159,6 +160,8 @@ async function uploadEntry(
     p_corrects: entry.opData?.corrects ?? null,
     p_device_created_at: entry.opData?.device_created_at ?? null,
   });
+  // A cancelled request comes back with status 0, so it counts as "retry".
+  const response = await (signal ? request.abortSignal(signal) : request);
   const result = classifyUpload(response);
   const problem = describeProblem(response.error, response.status);
 
@@ -203,7 +206,9 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
     };
   }
 
-  async uploadData(database: CommonPowerSyncDatabase): Promise<void> {
+  // PowerSync calls this without a signal. sendWaitingNotes() passes one, to
+  // stop after its time limit; notes not sent by then stay in the queue.
+  async uploadData(database: CommonPowerSyncDatabase, signal?: AbortSignal): Promise<void> {
     let transaction = await database.getNextCrudTransaction();
     while (transaction) {
       let allStored = true;
@@ -211,7 +216,8 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
         // Throws on a temporary problem: the whole transaction stays queued
         // and is retried. Entries that already got through come back as
         // "duplicate" or "already_held" on the retry, so nothing doubles.
-        const outcome = await uploadEntry(database, entry);
+        if (signal?.aborted) throw new Error('sync_probe upload stopped: time limit');
+        const outcome = await uploadEntry(database, entry, signal);
         if (outcome !== 'stored') allStored = false;
       }
       if (__DEV__ && devLostAnswer === 'on') {
