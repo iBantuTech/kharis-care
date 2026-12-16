@@ -5,10 +5,11 @@
 // call Supabase from inside its event handler, so each event is handled
 // just after (setTimeout) and one at a time (a small queue).
 //
-// Notes that have not uploaded are never deleted (the user's decision,
-// 2026-12-12): on sign-out, clearLocalData() refuses while any are waiting,
-// and then the notes and the identity copy both stay on the phone.
-
+// Notes that exist only on this phone are never deleted (the user's
+// decision, 2026-12-12): on sign-out, clearLocalData() refuses while there
+// are any, and then the notes and the identity copy both stay on the phone.
+// Rejected notes the server holds are cleared when the user taps Sign out,
+// and kept for that same user when the app signs them out (Task 13b).
 //
 // Error reporting (Task 12): Sentry starts before anything else, an error
 // boundary reports errors thrown while drawing any screen and shows a plain
@@ -28,7 +29,13 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, useColorScheme, View } 
 
 import { SignIn } from '@/components/sign-in';
 import { clearIdentity, IdentityError, resolveIdentity } from '@/lib/identity';
-import { clearLocalData, db, startSync, stopSync } from '@/lib/powersync/database';
+import {
+  clearLocalData,
+  db,
+  startSync,
+  stopSync,
+  wasSignOutChosen,
+} from '@/lib/powersync/database';
 import { supabase } from '@/lib/supabase';
 
 initSentry();
@@ -95,10 +102,12 @@ function RootLayout() {
       await withLoading(show, 'Signing out…', async () => {
         try {
           await stopSync();
-          // Refuses while notes are waiting: then the notes and the identity
-          // copy stay, and only the same user can sign in again.
-          await clearLocalData();
-          await clearIdentity();
+          // Refuses while notes exist only on this phone: then the notes and
+          // the identity copy stay, and only the same user can sign in again.
+          const keptHeld = await clearLocalData({ keepHeld: !wasSignOutChosen() });
+          // While held notes stay, so does the record of whose they are: a
+          // different user's sign-in clears them first (identity.ts).
+          if (!keptHeld) await clearIdentity();
         } catch {
           // Keep everything that is left. Nothing is logged here.
         }

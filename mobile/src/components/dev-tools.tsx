@@ -13,8 +13,12 @@
 //   "Correct this note" button. The saving itself is done by the notes
 //   screen, through the normal saveNote() and its save gate.
 //
-// Writes no data and logs nothing itself, except the one fake console line
-// in the Sentry tests below.
+// Rejected-note tests (Task 13b): two buttons save a fake note the server
+// cannot file, through the normal saveNote(), so the Rejected display can be
+// shown without deactivating anyone.
+//
+// Writes no other data and logs nothing itself, except the one fake console
+// line in the Sentry tests below.
 //
 // Sentry tests (Task 12): five buttons that make errors on purpose, to
 // prove the alert email arrives and that lib/sentry.ts masks what it must.
@@ -30,7 +34,8 @@ import {
   type DevLostAnswerState,
   devWatchLostAnswer,
 } from '@/lib/powersync/connector';
-import { waitingUploadCount } from '@/lib/powersync/database';
+import { getCachedIdentity } from '@/lib/identity';
+import { saveNote, waitingUploadCount } from '@/lib/powersync/database';
 
 function shortId(id: string): string {
   return id.slice(0, 8);
@@ -110,16 +115,65 @@ export function DevPanel() {
       {state === 'used' ? (
         <Text style={[styles.info, { color: text }]}>
           Used: the note was stored, then kept in the queue to be sent again. The Metro line
-          &apos;23505 … counted as done&apos; shows the repeat.
+          &apos;duplicate … counted as done&apos; shows the repeat.
         </Text>
       ) : null}
       {state === 'skipped' ? (
         <Text style={[styles.info, { color: text }]}>
           Skipped: nothing was simulated, because that upload was not a new store (it was
-          already on the server, or it was refused). Metro shows which.
+          already on the server, or it was rejected). Metro shows which.
         </Text>
       ) : null}
+      <RejectedNoteTests />
       <SentryTests />
+    </View>
+  );
+}
+
+// The server allows 200 characters in a note, and 4,096 bytes in a record.
+// The second note is padded with spaces so it stays short on the screen.
+const INVALID_NOTE = 'DEV-invalid '.padEnd(201, 'x');
+const TOO_LARGE_NOTE = 'DEV-too-large '.padEnd(5000, ' ') + '.';
+
+function RejectedNoteTests() {
+  const dark = useColorScheme() === 'dark';
+  const text = dark ? '#f2f2f2' : '#111111';
+  const [notice, setNotice] = useState<string | null>(null);
+
+  async function add(note: string) {
+    setNotice(null);
+    try {
+      const identity = await getCachedIdentity();
+      if (!identity) throw new Error('no identity');
+      await saveNote({ agencyId: identity.agencyId, membershipId: identity.membershipId, note });
+      setNotice('Test note added. Look at the top of the list.');
+    } catch {
+      setNotice('The test note could not be added.');
+    }
+  }
+
+  const buttons: [string, string][] = [
+    ['Add a note the server will hold', INVALID_NOTE],
+    ['Add a note the server will refuse (blocks sign-out)', TOO_LARGE_NOTE],
+  ];
+
+  return (
+    <View style={styles.extras}>
+      <Text style={[styles.heading, { color: text }]}>Rejected-note tests</Text>
+      {buttons.map(([label, note]) => (
+        <Pressable
+          key={label}
+          onPress={() => add(note)}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.smallButton, pressed && styles.dimmed]}>
+          <Text style={styles.smallButtonText}>{label}</Text>
+        </Pressable>
+      ))}
+      <Text style={[styles.info, { color: text }]}>
+        The second note stays only on this phone. The only way to remove it is to clear the
+        app&apos;s data.
+      </Text>
+      {notice ? <Text style={[styles.info, { color: text }]}>{notice}</Text> : null}
     </View>
   );
 }

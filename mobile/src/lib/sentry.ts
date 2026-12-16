@@ -2,7 +2,7 @@
 //
 // This file is the whole answer to "what does the phone send to Sentry?".
 // Other files only call initSentry(), setSentryIdentity(),
-// clearSentryIdentity() and setSentryScreen().
+// clearSentryIdentity(), setSentryScreen() and reportRejectedNote().
 //
 // The rule: IDS ONLY. A Sentry event may carry the Supabase user id, the
 // agency id, the app version, the device model and OS, the screen's route
@@ -237,6 +237,22 @@ export function setSentryIdentity(userId: string, agencyId: string): void {
 export function clearSentryIdentity(): void {
   Sentry.setUser(null);
   Sentry.setTag('agency_id', undefined);
+}
+
+// A note was rejected in a way that needs a look from us (Task 13b):
+// 'invalid_record' points at a bug in the app, 'not_sent' means the only
+// copy is on one phone. A fixed text and the reason code: never the note's
+// text or id.
+export function reportRejectedNote(reason: 'invalid_record' | 'not_sent'): void {
+  try {
+    // Each reason is its own Sentry issue, so one cannot hide the other's email.
+    Sentry.captureMessage(`Rejected note: ${reason}`, {
+      level: 'error',
+      fingerprint: ['rejected-note', reason],
+    });
+  } catch {
+    // Reporting must never get in the way of keeping the note.
+  }
 }
 
 let lastScreen: string | null = null;
