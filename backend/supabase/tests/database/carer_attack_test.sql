@@ -12,7 +12,7 @@
 -- Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(50);
+select plan(53);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -28,6 +28,11 @@ $$;
 -- The one client of an agency ('a' or 'b').
 create function pg_temp.client_of(p text) returns uuid language sql stable as $$
   select c.id from public.clients c where c.agency_id = pg_temp.u(p || '.agency')
+$$;
+
+-- The one held record of an agency ('a' or 'b'), written by its carer1.
+create function pg_temp.held_of(p text) returns uuid language sql stable as $$
+  select h.id from public.held_records h where h.agency_id = pg_temp.u(p || '.agency')
 $$;
 
 -- Run a query as a role and user; returns 'ok:<first value>' or 'error:<message>'.
@@ -110,7 +115,8 @@ $$;
 --   coord > carer1 (carer).
 -- Every member sets their own phone (a staff profile and an event each), coord
 -- adds one client (responsible: coord), the manager deactivates deact, and
--- every member gets one sync_probe row (operator path).
+-- every member gets one sync_probe row (operator path). carer1 also gets one
+-- held record (operator path, so no event).
 create function pg_temp.build(p text) returns void
 language plpgsql as $$
 declare
@@ -152,6 +158,12 @@ begin
   insert into public.sync_probe (id, agency_id, membership_id, note, device_created_at)
   select pg_temp.u(p || '.row.' || r), ag, pg_temp.mid(p || '.' || r), 'fixture ' || r, now()
     from unnest(array['owner', 'manager', 'coord', 'deact', 'carer1', 'carer2']) r;
+
+  insert into public.held_records
+    (agency_id, membership_id, target_table, record_id, payload, reason_code)
+  values
+    (ag, pg_temp.mid(p || '.carer1'), 'sync_probe', pg_temp.u(p || '.held'),
+     jsonb_build_object('note', 'fixture held', 'device_created_at', now()), 'access_changed');
 end $$;
 
 -- ===== The expected-count list (the decisions; the owner reads and owns this) =====
@@ -171,6 +183,7 @@ insert into pg_temp.carer_expected values
   ('audit_events',          '1',   '4',   '0',   'events by yourself and your team: carer1 = own phone; coord = added carer1, own phone, carer1 phone, added the client'),
   ('clients',               '0',   '1',   '0',   'coordinator and above see the agency''s clients; carers none until visits exist'),
   ('country_settings',      'all', 'all', 'all', 'reference data any signed-in user may read'),
+  ('held_records',          '1',   '1',   '0',   'your own and your team''s: carer1 = own; coord = carer1''s'),
   ('memberships',           '1',   '6',   '0',   'a carer sees only themselves; coordinator and above the whole agency'),
   ('role_surface_settings', '4',   '4',   '0',   'own agency only, one row per role'),
   ('staff_profiles',        '1',   '6',   '0',   'own profile; coordinator and above the whole agency'),
@@ -355,16 +368,17 @@ select is(pg_temp.try_as('authenticated', pg_temp.u('a.carer1'),
   'ok:0',
   'W16 Carer 1 cannot rename Agency B (0 rows)');
 
--- ===== F01-F23: functions =====
+-- ===== F01-F26: functions =====
 select is(
   (select string_agg(p.proname::text, ', ' order by p.proname::text collate "C")
      from pg_proc p
     where p.pronamespace = 'public'::regnamespace
       and has_function_privilege('authenticated', p.oid, 'execute')),
-  'add_client, add_member, change_client_responsible, change_member_role, deactivate_member, '
-  'my_team, reactivate_member, reassign_member, rename_member, set_client_status, '
-  'update_client_details, update_staff_hours, update_staff_phone',
-  'F01 signed-in users may call exactly the 13 known RPCs (a new one needs a decision)');
+  'accept_held_record, add_client, add_member, change_client_responsible, change_member_role, '
+  'deactivate_member, dismiss_held_record, my_team, reactivate_member, reassign_member, '
+  'rename_member, set_client_status, submit_probe_note, update_client_details, '
+  'update_staff_hours, update_staff_phone',
+  'F01 signed-in users may call exactly the 16 known RPCs (a new one needs a decision)');
 select is(
   (select coalesce(string_agg(p.proname::text, ', ' order by p.proname::text collate "C"), '')
      from pg_proc p
@@ -472,6 +486,20 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('a.carer1'),
     'select count(*)::text from public.my_team()'),
   'ok:1',
   'F23 Carer 1''s my_team holds only themselves');
+
+select is(pg_temp.try_as('authenticated', pg_temp.u('a.carer1'),
+    format('select public.accept_held_record(%L)', pg_temp.held_of('a'))),
+  'error:You cannot decide this record',
+  'F24 Carer 1 cannot accept their own held record');
+select is(pg_temp.try_as('authenticated', pg_temp.u('a.carer1'),
+    format('select public.submit_probe_note(%L, %L, %L, %L, null, now())',
+      pg_temp.u('f25'), pg_temp.u('a.agency'), pg_temp.mid('a.carer2'), 'attack')),
+  'error:You can only send records as yourself, in your own agency',
+  'F25 Carer 1 cannot send a note as Carer 2');
+select is(pg_temp.try_as('authenticated', pg_temp.u('a.coord'),
+    format('select public.accept_held_record(%L)', pg_temp.held_of('b'))),
+  'error:You cannot decide this record',
+  'F26 the coordinator cannot accept Agency B''s held record');
 
 -- ===== P01-P03: private objects and sequences =====
 select is(
