@@ -33,7 +33,7 @@ Why signed-in users may insert directly here, unlike every other table: PowerSyn
 
 **The upload door (Task 13).** `public.submit_probe_note` files a note here, or puts it on the held shelf with a reason when it cannot be filed, so it is never lost. Rules and results are in [held-records.md](held-records.md).
 
-- The direct insert above still works until the phone changes over (Task 13b). A note refused there is **not** held. Whether to revoke that right afterwards is a later decision.
+- The direct insert above still works until the phone changes over (Task 13b). A note refused there is **not** held. A note that is already on the held shelf, undecided or dismissed, cannot be inserted directly by its author (migration 21). Whether to revoke that right afterwards is a later decision.
 - The fence has one exception (migration 21): someone above the author may add the author's note when they accept it from the held shelf, in the same transaction. The insert policy still refuses this for a direct insert through the API.
 - An accepted note keeps its author and its original times. Its `created_at` is when the server first received it, which can be days before it was filed here.
 
@@ -108,5 +108,5 @@ In this order:
 
 - Done: the table, its tests, the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
 - Migration 19 is applied locally and on hosted.
-- Migrations 20 and 21 (held records, Task 13) are applied locally only; the owner pushes them to hosted after the pull request is merged. All 932 tests in 25 files pass locally (2026-12-16).
+- Migrations 20 and 21 (held records, Task 13) are applied locally only; the owner pushes them to hosted after the pull request is merged. The suite is 939 tests in 25 files.
 - Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.

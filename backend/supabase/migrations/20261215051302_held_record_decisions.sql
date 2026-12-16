@@ -13,10 +13,12 @@
 -- audit event: sync_probe gets no new column, because PowerSync sees every
 -- column of a published table.
 --
--- Two existing functions are replaced by exact copies with one addition each:
+-- Two existing functions are replaced by exact copies with small additions:
 --   private.sync_probe_fence_writer (latest: migration 19): one extra allowed
 --     case, so that accept can insert a row for the original author (approved
---     by the user on 2026-12-14).
+--     by the user on 2026-12-14); and an author's own insert is refused while
+--     that record is held or after it was dismissed (added after review,
+--     approved by the user on 2026-12-16).
 --   private.erase_client (latest: migration 12): empties the client's held rows.
 -- Both keep their grants. No table, column or policy changes.
 --
@@ -31,6 +33,10 @@ begin;
 --    Only accept_held_record can create that state: nobody else can change
 --    held_records. A direct insert through the API still cannot use it, because
 --    the insert policy demands the caller's own membership.
+--    And one extra refusal: an author cannot file their own record directly
+--    while it is on the held shelf undecided, or after it was dismissed. An
+--    accepted one is already in sync_probe, so it gets the normal duplicate
+--    error (23505).
 create or replace function private.sync_probe_fence_writer()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
@@ -68,6 +74,22 @@ begin
                         and h.decided_by = v_actor.id
                         and h.decided_at = now()) then
     raise exception 'You can only add notes as yourself, in your own agency';
+  end if;
+
+  -- The author's own record (migration 21): take the author lock first, as
+  -- submit_probe_note does, so the two ways in never run at the same moment;
+  -- then respect the held shelf. Not taken when someone accepts another
+  -- member's record: they already hold the agency lock.
+  if new.membership_id = v_actor.id then
+    perform pg_advisory_xact_lock(hashtextextended('held_records:' || v_actor.id::text, 0));
+    if exists (select 1 from public.held_records h
+                where h.agency_id = v_actor.agency_id
+                  and h.target_table = 'sync_probe'
+                  and h.record_id = new.id
+                  and h.membership_id = v_actor.id
+                  and h.status <> 'accepted') then
+      raise exception 'This record is on the held shelf; it cannot be filed directly';
+    end if;
   end if;
 
   -- 2. Active non-carers take the agency lock, before any row lock.

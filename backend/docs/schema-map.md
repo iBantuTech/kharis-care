@@ -28,7 +28,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261211103500_sync_probe.sql` (M18): the throwaway `sync_probe` table, `current_membership_id`, the append-only triggers, the policies and grants, and the `powersync` publication (only `sync_probe` and `memberships`). Rules in [sync-probe.md](sync-probe.md).
 - `20261211134509_sync_probe_writer_fence.sql` (M19): the writer fence on `sync_probe` inserts (added after review). No table, column, policy or grant changed.
 - `20261214215711_held_records.sql` (M20): the `held_records` table (the shelf), its row checks and indexes, the guard trigger, the read policy and grants, and the upload door `submit_probe_note`. No existing function changed. Rules in [held-records.md](held-records.md).
-- `20261215051302_held_record_decisions.sql` (M21): `accept_held_record` and `dismiss_held_record`; and exact copies of `sync_probe_fence_writer` (latest: M19) and `erase_client` (latest: M12), each with one addition. Grants kept. No table, column or policy changed.
+- `20261215051302_held_record_decisions.sql` (M21): `accept_held_record` and `dismiss_held_record`; and exact copies of `sync_probe_fence_writer` (latest: M19) and `erase_client` (latest: M12), with small additions (the fence: one exception and the held shelf check; `erase_client`: emptying held records). Grants kept. No table, column or policy changed.
 
 ## 2. Tenancy (who belongs where)
 
@@ -141,7 +141,7 @@ Rules S1 to S8 are in [staff-hierarchy.md](staff-hierarchy.md).
 ## 4. Fencing and containment
 
 - **The agency lock**: `pg_advisory_xact_lock(hashtextextended(agency_id::text, 0))`. Every write by a signed-in user takes it before any row lock, so writes in one agency and operator containment queue in the same order and cannot deadlock. Only active non-carer staff take it, so a carer or deactivated member cannot stall an agency.
-- **The author lock** (M20): `pg_advisory_xact_lock(hashtextextended('held_records:' || <author membership id>, 0))`. Taken only by `submit_probe_note`, and always first, so one author's uploads run one at a time: a note sent twice can never be both filed and held, and the limit of 100 held records is exact. It comes before the agency lock; that cannot deadlock, because nothing else takes it, and it only ever delays that author's own uploads.
+- **The author lock** (M20): `pg_advisory_xact_lock(hashtextextended('held_records:' || <author membership id>, 0))`. Taken by `submit_probe_note` and, since M21, by the `sync_probe` fence for an author's own direct insert, always first, so one author's uploads run one at a time: a note sent twice can never be both filed and held, and the limit of 100 held records is exact. It comes before the agency lock; that cannot deadlock, because both take it before the agency lock, and it only ever delays that author's own uploads.
 - **The fencing pattern** (in `add_member`, `rename_member`, `deactivate_member`, `reactivate_member`, `reassign_member`, `change_member_role`, and since M12 `add_client`, `update_client_details`, `set_client_status`, `change_client_responsible`, which lock the client `FOR UPDATE` instead of a member, and since M15 `update_staff_phone` and `update_staff_hours`, which hold the member `FOR SHARE` and lock the profile row `FOR UPDATE`, since M19 inserts into `sync_probe` (a trigger, not a function), since M20 `submit_probe_note` (an author who no longer qualifies gets their record held instead of an error), and since M21 `accept_held_record` and `dismiss_held_record`, which lock the held record `FOR UPDATE`): check the actor, take the lock, re-read the actor with a fresh snapshot `FOR SHARE`, and fail with "Your access changed while this request was running" if they no longer qualify; then lock the target `FOR UPDATE`. Two exceptions, both carers acting on themselves: a carer renaming themselves (no lock, a single update that only matches while they are still active), and since M15 a carer setting their own phone (no agency lock; their own membership row is held `FOR SHARE` only while they are still active, then the profile is written).
 - **The locked chain** (M6): every member change takes its authority decisions from `lock_chain`, so an operator's hand edit to a row in the chain either finishes first and is seen, or waits. Reassign locks the member's chain, then the new manager's. The new manager is locked with the agency filter before their chain is walked, so no row of another agency is ever locked.
 - `private.lock_actor_agency()` (M1): statement trigger on `agencies`, `agency_settings`, `role_surface_settings`. Takes the agency lock for an active **admin** (only admins can write these tables). Skipped on the privileged path.
@@ -322,7 +322,7 @@ Purpose, the publication rule, the hosted PowerSync setup and how to remove it a
 ### Triggers
 
 - `sync_probe_immutable()` with triggers `sync_probe_no_update_delete` (row) and `sync_probe_no_truncate` (statement): any update, delete or truncate fails with "Sync probe rows cannot be changed or deleted", on every path, `postgres` and the service role included. Does not block `drop table`.
-- `sync_probe_fence_writer()` with trigger `sync_probe_fence_writer` (M19, before each insert): fences a signed-in writer adding a row as themselves. Non-carers take the agency lock, carers don't. Then their own membership is re-read and held `FOR SHARE`, failing with "Your access changed while this request was running". It refuses anyone else itself: no membership ("You are not a member of an agency"), not active ("Your access changed while this request was running"), or a row that is not their own ("You can only add notes as yourself, in your own agency"); the policy stays as a second wall. One exception (M21): a row for another member goes through when the signed-in person accepted exactly that held record in the same transaction, so that `accept_held_record` can file it as the original author. The privileged path is not fenced.
+- `sync_probe_fence_writer()` with trigger `sync_probe_fence_writer` (M19, before each insert): fences a signed-in writer adding a row as themselves. Non-carers take the agency lock, carers don't. Then their own membership is re-read and held `FOR SHARE`, failing with "Your access changed while this request was running". It refuses anyone else itself: no membership ("You are not a member of an agency"), not active ("Your access changed while this request was running"), or a row that is not their own ("You can only add notes as yourself, in your own agency"); the policy stays as a second wall. One exception (M21): a row for another member goes through when the signed-in person accepted exactly that held record in the same transaction, so that `accept_held_record` can file it as the original author. Also since M21, an author's own insert takes the author lock first and is refused while that record is held or after it was dismissed ("This record is on the held shelf; it cannot be filed directly"; added after review). The privileged path is not fenced.
 
 ### Protection
 
@@ -392,7 +392,7 @@ The golden rule, the results and messages the phone gets, who can decide, the kn
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-932 tests in 25 files (Task 13).
+939 tests in 25 files (Task 13).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -491,12 +491,12 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - M01–M05 the limit of 100 held records; valid notes are still filed at the limit.
   - V01–V13 who sees what: the author and everyone above; not peers, people lower down, deactivated members, other agencies, platform staff or `anon`.
   - The race behind `access_changed` needs two connections and is not covered; the planned two-connection script should cover it.
-- `held_record_decisions_test.sql` (67): Agency A (owner, two managers, three coordinators and three carers, some deactivated), Agency B, a platform staff user and two discharged clients.
+- `held_record_decisions_test.sql` (74): Agency A (owner, two managers, three coordinators and three carers, some deactivated), Agency B, a platform staff user and two discharged clients.
   - G01–G04 the grants.
   - A01–A14 accept: filed as the original author with the original times, one event with exactly its keys, a correction waits for its original, invalid notes refused.
   - D01–D11 dismiss: the row and content stay, the reasons and the note, and no event holds text from a note.
   - K01–K05 a record is decided once.
   - W01–W17 who can decide: everyone strictly above the author, and nobody else.
-  - F01–F06 the fence's one exception, and that a direct insert cannot use it.
+  - F01–F06 the fence's one exception, and that a direct insert cannot use it. F07–F13 (added after review) a reactivated author cannot file a held or dismissed note directly, an accepted one gives the duplicate error, and a direct insert takes the author lock.
   - E01–E10 erasure empties a client's held records and keeps the rows and events; an erased record can only be dismissed, without a note.
 - `held_records_isolation_test.sql` (3): the three held record functions refuse REPEATABLE READ with the generic message.

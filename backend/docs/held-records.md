@@ -67,7 +67,7 @@ It takes exactly what the phone would have inserted into `sync_probe`. Signed-in
 | Code | When |
 |---|---|
 | `author_not_active` | The author's membership was not active when the record arrived. |
-| `access_changed` | The author was active at first, but no longer after the function had waited for its locks. |
+| `access_changed` | The author's access changed while the request was running: they were active at first but no longer when the function took its locks, or a carer was promoted at that moment. |
 | `agency_contained` | Either of the above, and the agency has **no active member left**. `contain_agency` sets no flag on the agency, so this is how it is recognised. |
 | `invalid_record` | The author is active, but the record breaks a rule: a blank note or one over 200 characters; no device time; it corrects itself or a note that is not filed in this agency; or its id is already used by another member's note. This points at a bug in our app, so it must be seen. |
 
@@ -80,7 +80,7 @@ It takes exactly what the phone would have inserted into `sync_probe`. Signed-in
 5. Already held: `already_held`.
 6. The author is not active: held.
 7. The record breaks a rule: held as `invalid_record`.
-8. The write fence: an active non-carer takes the agency lock, then the author is re-read and held until the end. No longer active: held.
+8. The write fence: an active non-carer takes the agency lock, then the author is re-read and held until the end. No longer active, or a carer promoted in between: held. (The promoted carer skipped the agency lock, and asking for it after the row lock could deadlock.)
 9. Filed in `sync_probe` (its own fence trigger checks again): `stored`.
 
 The content of an inactive author's note is not checked when it is held. It is checked when someone accepts it.
@@ -114,7 +114,9 @@ A value that is not a valid uuid or time is refused by the database before the f
 
 Why the author lock exists: a phone that misses an answer sends the same note again, possibly while the first request is still running. If a deactivation landed between the two, one could file the note and the other could hold it. With the author lock, one author's uploads run one at a time, so a note is never both filed and held. It also makes the limit of 100 exact.
 
-Why it may come before the agency lock: only this function takes it, always first, so it cannot cause a deadlock. It can only delay that author's own uploads, never the agency. Deactivated members and carers never take the agency lock.
+Since migration 21 the fence on `sync_probe` takes it too, when an author inserts their own note directly, so the old way in and the new one cannot run at the same moment either.
+
+Why it may come before the agency lock: both places take it first, before the agency lock, so it cannot cause a deadlock. It can only delay that author's own uploads, never the agency. Deactivated members and carers never take the agency lock.
 
 Accept and dismiss follow the usual fencing pattern (see [schema-map.md](schema-map.md), section 4), then lock the held row.
 
@@ -146,6 +148,8 @@ It refuses, and changes nothing, when:
 **The late-entry marker** of an accepted probe note is its held row and its audit event. `sync_probe` has no column for it, because PowerSync sees every column of a published table.
 
 The fence on `sync_probe` normally refuses a row for anyone but the signed-in person. Migration 21 added one exception: that exact record (same id, agency and author) was accepted by that person in the same transaction. A direct insert through the API still cannot use it, because the insert policy demands the caller's own membership.
+
+The fence also respects the shelf: an author cannot insert their own note directly while it is held or after it was dismissed ("This record is on the held shelf; it cannot be filed directly"). Otherwise a decision could be bypassed. An accepted note is already filed, so it gives the normal duplicate error (`23505`).
 
 ### `public.dismiss_held_record(p_held_id uuid, p_reason text, p_note text default null)`
 
@@ -202,8 +206,8 @@ An erased record can still be dismissed, but not with a note ("This record's con
 
 - **The owner's own held records.** Nobody is above the owner, so nobody can decide them. They stay held, visible to the owner.
 - **A contained agency.** Its records stay held until an operator reactivates someone above the author. There is no operator tool for deciding.
-- **The race behind `access_changed` is untested.** It needs two database connections at once. The planned two-connection script must cover it.
-- **The old way in is still open.** Signed-in users can still insert into `sync_probe` directly, and a note refused there is not held. The phone changes over in Part B. Whether to revoke that right is a later decision.
+- **The race behind `access_changed` is untested**, the carer promoted at that moment included. It needs two database connections at once. The planned two-connection script must cover it.
+- **The old way in is still open.** Signed-in users can still insert into `sync_probe` directly, and a note refused there is not put on the shelf. It cannot bypass a note that is already there. The phone changes over in Part B. Whether to revoke that right is a later decision.
 
 ## Adding a real table
 
@@ -212,7 +216,7 @@ An erased record can still be dismissed, but not with a note ("This record's con
 3. Fill `client_id` on the held row, so erasure finds it.
 4. Check that 4,096 bytes and 100 records are enough.
 5. Extend `accept_held_record`. Until then it refuses the new kind ("This kind of record cannot be accepted yet").
-6. Give the table its own writer fence with the same single exception for accepted records, and a proper late-entry column.
+6. Give the table its own writer fence with the same exception for accepted records and the same respect for the shelf (if direct inserts are allowed at all), and a proper late-entry column.
 7. Add its reasons for `invalid_record` to this file, the tests, and the guard edits in [ci.md](ci.md).
 
 ## When `sync_probe` is dropped
@@ -226,6 +230,6 @@ The full checklist is in [sync-probe.md](sync-probe.md). For held records, that 
 ## Tests
 
 - `held_records_test.sql` (87): protection, row checks, the upload door, the limits, and who sees what.
-- `held_record_decisions_test.sql` (67): accept, dismiss, decided once, who can decide, the fence exception, and erasure.
+- `held_record_decisions_test.sql` (74): accept, dismiss, decided once, who can decide, the fence (its exception, and the shelf), and erasure.
 - `held_records_isolation_test.sql` (3): the three functions refuse to run outside READ COMMITTED.
 - `carer_attack_test.sql` (F01, F24 to F26) and `sync_guard_test.sql` (S07) guard the table and its functions.

@@ -18,10 +18,11 @@
 --
 -- Locks, in this order, always:
 --   1. the author lock: pg_advisory_xact_lock(hashtextextended('held_records:'
---      || <author membership id>, 0)). Taken only here, always first. It makes
---      one author's uploads run one at a time, so a note retried after a lost
---      answer can never be both stored and held, and the per-author cap is
---      exact. It can only ever stall that author's own uploads.
+--      || <author membership id>, 0)). Always first. It makes one author's
+--      uploads run one at a time, so a note retried after a lost answer can
+--      never be both stored and held, and the per-author cap is exact. It can
+--      only ever stall that author's own uploads. Taken here and, since
+--      migration 21, by the sync_probe fence for an author's own direct insert.
 --   2. the agency lock, only for an active non-carer author who is about to
 --      write to sync_probe (the usual write fencing).
 --   3. the author's membership row, FOR SHARE.
@@ -287,7 +288,10 @@ begin
 
   else
     -- 8. The write fence: an active non-carer takes the agency lock; then the
-    --    author is re-read with a fresh snapshot and held until commit.
+    --    author is re-read with a fresh snapshot and held until commit. A
+    --    carer promoted in between has skipped the agency lock, and the fence
+    --    trigger would ask for it after this row lock (the wrong order, a
+    --    possible deadlock), so their record is held (added after review).
     if v_actor.role <> 'carer' then
       perform pg_advisory_xact_lock(hashtextextended(v_actor.agency_id::text, 0));
     end if;
@@ -296,6 +300,7 @@ begin
        and m.user_id = v_uid
        and m.agency_id = v_actor.agency_id
        and m.status = 'active'
+       and (v_actor.role <> 'carer' or m.role = 'carer')
      for share;
     if not found then
       v_reason := case when exists (select 1 from public.memberships m

@@ -1,13 +1,13 @@
 -- Task 13: deciding held records (migration 21): accept_held_record,
--- dismiss_held_record, who may decide, the one extra case in the sync_probe
--- writer fence, and erase_client emptying a client's held rows.
+-- dismiss_held_record, who may decide, the sync_probe writer fence (the one
+-- extra case, and respecting the held shelf), and erase_client emptying a client's held rows.
 -- Docs: backend/docs/held-records.md. Fake data only (@test.local). Everything rolls back.
 --
 -- Everything here runs in one transaction, so now() never moves. Where a test
 -- needs an earlier time (A02, F03), the row is planted with one.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(67);
+select plan(74);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -203,6 +203,8 @@ begin
   perform pg_temp.must_hold('kd', 'n3', 'late fix of two', 'n2');
   perform pg_temp.must_hold('kd', 'd2', 'late note to dismiss');
   perform pg_temp.must_hold('kd', 'w', 'late note for authority');
+  perform pg_temp.must_hold('kd', 'r-held', 'late note, not decided');
+  perform pg_temp.must_hold('kd', 'r-dis', 'late note, dismissed');
   perform pg_temp.must_hold('k1', 'bad', '   ');
   perform pg_temp.must_hold('k1', 'row-k2', 'an id already used');
   perform pg_temp.must_hold('co', 'w-co', '');
@@ -438,7 +440,7 @@ select is(pg_temp.acc('a', pg_temp.hid('w')), 'ok:1',
 select is(pg_temp.dis('m', pg_temp.hid('w-co')), 'ok:1',
   'W17 a manager can decide their coordinator''s record');
 
--- ===== F01-F06: the one extra case in the writer fence =====
+-- ===== F01-F13: the writer fence: the one extra case, and the held shelf =====
 select is(pg_temp.exec_as('authenticated', pg_temp.u('m'), pg_temp.ins('f-none', 'kd')),
   'error:You can only add notes as yourself, in your own agency',
   'F01 a manager cannot insert a note for a carer directly');
@@ -459,6 +461,48 @@ select ok((select p.prosecdef and 'search_path=""' = any(p.proconfig)
       and not has_function_privilege('authenticated', 'private.sync_probe_fence_writer()', 'execute')
       and not has_function_privilege('anon', 'private.sync_probe_fence_writer()', 'execute'),
   'F06 the fence is still security definer and cannot be called from the API');
+
+-- The direct insert respects the shelf (added after review). One of kd's two
+-- late notes is dismissed, then kd is active again.
+do $$
+declare r text;
+begin
+  r := pg_temp.dis('co', pg_temp.hid('r-dis'), 'not_care_record');
+  if r not like 'ok:%' then raise exception 'fixture: dismiss r-dis failed: %', r; end if;
+  r := pg_temp.exec_as('authenticated', pg_temp.u('co'),
+         format('select public.reactivate_member(%L)', pg_temp.mid('kd')));
+  if r not like 'ok:%' then raise exception 'fixture: reactivate kd failed: %', r; end if;
+end $$;
+set constraints all immediate;
+set constraints all deferred;
+
+select is(pg_temp.exec_as('authenticated', pg_temp.u('kd'), pg_temp.ins('r-held', 'kd')),
+  'error:This record is on the held shelf; it cannot be filed directly',
+  'F07 a reactivated author cannot file a held note directly');
+select is(pg_temp.exec_as('authenticated', pg_temp.u('kd'), pg_temp.ins('r-dis', 'kd')),
+  'error:This record is on the held shelf; it cannot be filed directly',
+  'F08 nor a dismissed one');
+select is((select count(*)::int from public.sync_probe s
+            where s.id in (pg_temp.u('r-held'), pg_temp.u('r-dis'))),
+  0,
+  'F09 neither note reached sync_probe');
+select is(pg_temp.acc('co', pg_temp.hid('r-held')), 'ok:1',
+  'F10 the held note can still be accepted');
+select matches(pg_temp.exec_as('authenticated', pg_temp.u('kd'), pg_temp.ins('r-held', 'kd')),
+  '^error:duplicate key value violates unique constraint "sync_probe_pkey"',
+  'F11 sending the accepted note directly gives the normal duplicate error');
+select is(pg_temp.exec_as('authenticated', pg_temp.u('kd'), pg_temp.ins('r-new', 'kd')), 'ok:1',
+  'F12 a new note still goes in directly');
+-- k2 has sent nothing in this test, so the lock can only come from this insert.
+select is(
+  (select pg_temp.exec_as('authenticated', pg_temp.u('k2'), pg_temp.ins('k2-direct', 'k2')))
+  || ' ' ||
+  (select count(*)::text from pg_locks l
+    where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.objsubid = 1
+      and ((l.classid::bigint << 32) | l.objid::bigint)
+          = hashtextextended('held_records:' || pg_temp.mid('k2')::text, 0)),
+  'ok:1 1',
+  'F13 a direct insert takes the author lock, like submit_probe_note');
 
 -- ===== E01-E10: erasure =====
 -- e2 is dismissed with a note before its client is erased.
