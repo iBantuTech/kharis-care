@@ -52,6 +52,8 @@ Also switched off: screenshots, view hierarchy, session tracking (release health
 
 **Errors while the screen is being drawn.** React Native sends these straight past Sentry's normal catcher, so without help they would be missed (CodeRabbit found this; fixed in review). The root screen is wrapped in Sentry's error boundary (`Sentry.withErrorBoundary` in [src/app/_layout.tsx](../src/app/_layout.tsx)). It reports the error and shows "Something went wrong. Notes already saved stay on this phone." with a **Try again** button that draws the app again. `Sentry.wrap` around it only adds Sentry's touch and profiling helpers; it is not an error boundary in this SDK version. The fallback also hides the splash screen, in case the very first screen throws at start-up (not tested on the phone; it cannot easily be recreated). The sign-in queue is shared by every copy of the root screen, so the copy drawn by **Try again** waits for any work the crashed copy left running (tested 14 Dec 2026: the notes came back and a new note uploaded).
 
+**Rejected notes (Task 13b, 16 Dec 2026).** The app also reports two kinds of rejected note, as a fixed text: "Rejected note: invalid_record" (probably a bug in the app) and "Rejected note: not_sent" (the only copy of a note is on one phone). Same rule as everything else: ids only, never the note's text or id. Each reason is its own Sentry issue, so one cannot hide the other's first email. See [held-notes.md](held-notes.md), section 6.
+
 **Never block care.** If the DSN is missing, or its host is not the EU one, Sentry simply stays off and the app works normally. Apart from the fallback screen above (which replaces a blank or frozen screen), Sentry never shows anything to the user, and the code never logs to the console.
 
 When the identity is set: at sign-in, once the user id and agency id are known. At sign-out both are cleared, even when unsent notes stay on the phone. If setting up after sign-in fails (the sync cannot start), both are cleared straight away, not later when the sign-out event arrives.
@@ -92,7 +94,7 @@ In an event's `_meta`, `organization:N` is Sentry's internal number for a rule, 
 - Digests: minimum **and** maximum delivery interval **1 minute** (the defaults, 5 and 30 minutes, could hold a crash email back by up to half an hour).
 - Spike Protection: **on** for both projects (protects the monthly quota if something floods errors).
 
-An email only comes for a **new** issue or a regression. Pressing the same test button twice adds an event to the same issue and sends no second email; that is the anti-flood protection working. To get an email for an issue again, resolve it in Sentry first.
+An email only comes for a **new** issue or a regression. Pressing the same test button twice adds an event to the same issue and sends no second email; that is the anti-flood protection working. To get an email for an issue again, resolve it in Sentry first. **This matters for "Rejected note" issues:** resolve them once handled, because while one is open, the same reason from another carer sends no email.
 
 ## 4. Plan and quota
 

@@ -1,6 +1,6 @@
 # Sync tests: the five Phase 0 tests, with evidence (Task 10)
 
-Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14).
+Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14). T4b was run again after Task 13b (2026-12-16): PASS, see section 7.
 
 This is the G1 evidence (Plan 4: "all five sync tests pass on Android"). The G1 decision note (keep or replace Supabase and PowerSync) is written by the planner with the user from this record. A FAIL is a valid result and is recorded in full, never patched quietly.
 
@@ -56,6 +56,8 @@ Re-checked on the phone the same day:
 - Arming then adding a note showed "Used…", and Metro logged `batch stored by the server; pretending the answer was lost, so it stays queued`, then `23505, already on the server, counted as done`.
 
 T2 was run before these changes. Its PASS rests on the server checks (one row; the manual duplicate refused), which do not depend on the log wording.
+
+**Since Task 13b (2026-12-16)** notes go through the server function `submit_probe_note`. A repeated upload now comes back as "duplicate" instead of `23505`, and the Metro line says `duplicate, already on the server, counted as done`. A dropped note no longer exists: it is a rejected note. Two new buttons add notes the server holds or refuses; see [held-notes.md](held-notes.md), section 7.
 
 Files: `src/components/dev-tools.tsx` (new), `src/lib/powersync/connector.ts`, `src/lib/powersync/database.ts` (`saveNote` takes an optional `corrects`), `src/app/index.tsx`.
 
@@ -273,6 +275,25 @@ This is the evidence for the "deactivated user with unsent notes" open item and 
 
 **What it shows.** A carer deactivated while offline loses every note written offline, silently. The server refuses the notes, the app drops them with only a code in a developer log, and for a few seconds the phone shows them as "Uploaded, waiting for confirmation". Then all synced data disappears from the phone with no message. The deactivation itself worked as designed: the writer fence refused the writes, and sync and sign-in were closed to the deactivated member. The loss comes from the probe's drop policy, which real care tables must never copy (see section 10).
 
+### T4b re-run after Task 13b (2026-12-16): PASS
+
+The same test, after the server got its held shelf (Task 13) and the phone stopped dropping refused notes (Task 13b). The record above is kept as it was. How it works now: [held-notes.md](held-notes.md).
+
+**Offline, app open.** `P4-1` and `P4-2` were written in airplane mode, Carer A was deactivated (12:15:23 UTC), and airplane mode was turned off. Phone times were read from the screen recording and are approximate.
+
+| | 14 December | 16 December |
+|---|---|---|
+| The two notes | Dropped, **lost** | Both **held** on the server, `author_not_active`, received 12:19:24 and 12:19:27 UTC |
+| What the notes showed | "Uploaded, waiting for confirmation" | Straight from "Waiting to upload" to **"Rejected"** with the reason, about 20 to 23 s after reconnecting |
+| The other notes | All disappeared, no message | The Saved notes disappeared by about 26 s; the rejected notes stayed, with their text |
+| After closing and opening the app | "This account is not active in an agency. Please speak to your manager." | The same |
+
+Afterwards one note was accepted and one dismissed, as Owner A. After Carer A was reactivated and signed in, the accepted note was Saved, once, and the dismissed one still showed as Rejected.
+
+**Offline, app closed (new test, P4b).** `P4b-1` and `P4b-2` were written offline and the app was closed. Carer A was deactivated (14:20:03 UTC). When the app was opened online, it sent both notes first (held at 14:24:05 and 14:24:07 UTC), then showed the sign-in screen with the same message.
+
+**Still open:** while the app is running, nothing tells the carer that they were deactivated (item 10 in section 10).
+
 ## 8. T5. Restart or crash in the middle
 
 **Procedure.**
@@ -358,6 +379,7 @@ The Metro terminal showed one `DEV sync_probe: 23505, already on the server, cou
 | T3 Edit conflict by append | PASS | Phone and server corrected the same note while the phone was offline: 3 rows (original unchanged plus both corrections), both corrections on the phone, 0 duplicates, 0 leaks; 23.25 s from reconnect to everything shown | 2026-12-14 |
 | T4a Long offline period | PASS | About 2 h 7 min offline (token lasts 1 h); same session refreshed on reconnect, no sign-in; 3 of 3 rows, 0 duplicates, 0 leaks; 44.7 s to all "Saved" after expired-token errors | 2026-12-12 |
 | T4b Deactivated while offline | OBSERVATION | Both queued notes refused (`P0001`, writer fence) and dropped by the probe policy: 0 rows, lost. Shown "Uploaded, waiting for confirmation" about 13 to 24 s after reconnect, then the whole list wiped at about 28 s with no message; at restart signed out with "not active in an agency"; sign-in refused (6.25 s). Carer A reactivated by the user; earlier notes came back, the two T4b notes did not | 2026-12-14 |
+| T4b re-run after Task 13b | PASS | Both queued notes held on the server (`author_not_active`), 0 lost; Rejected on the phone about 20 to 23 s after reconnecting, never shown as uploaded; also with the app closed (P4b). Details in section 7 | 2026-12-16 |
 | T5 Restart or crash | PASS | Force-stop, reboot and kill during upload: always signed in again without a sign-in, every queued note kept and stored exactly once (2 + 2 + 8 rows, 0 duplicates, 0 leaks); two real lost answers resolved by 23505; half-typed note lost (expected) | 2026-12-12 |
 
 **Deviations from the brief (agreed with the user, 2026-12-12):**
@@ -379,6 +401,17 @@ The Metro terminal showed one `DEV sync_probe: 23505, already on the server, cou
 
 Nothing here was fixed in Task 10 or 10b. The phases are proposals for the planner and the owner; each fix is its own task with its own brief. "Phase 1" means the first real care tables (visits).
 
+**Status after Task 13b (2026-12-16).** The table below is the original list. Items not named here have not changed.
+
+| # | Status |
+|---|---|
+| 3 | **Done.** The connector logs the error code, HTTP status and error type |
+| 7 | **Done for the probe.** A rejected note leaves the upload queue, so it no longer holds back downloads. Exception: with 100 held notes for one author, the next one waits in the queue |
+| 8 | **Done for the probe.** Refused notes are held on the server or kept on the phone, never dropped. Real care tables still need their own version, and managers need screens |
+| 9 | **Done.** A refused note is never shown as uploaded |
+| 10 | **Partly done.** A deactivated carer's unsent notes are sent and held. A running app still does not explain the deactivation until it is opened again |
+| 11 | **Still open.** The refusals still share `P0001`; the phone compares the message text, in one file |
+
 | # | Finding (seen in) | Why it matters | Proposed fix | Proposed phase |
 |---|---|---|---|---|
 | 1 | About 1 second per note on upload: one request per note, one after another (T1, T5c) | A carer coming back from a long offline shift with many records waits minutes, and every extra request is another chance of a lost answer | Batch uploads for the real tables (several rows per request), keeping "duplicate id counts as done" | Phase 1 |
@@ -399,5 +432,7 @@ Nothing here was fixed in Task 10 or 10b. The phases are proposals for the plann
 - **Refused records and deactivation together.** The writer fence works, but on the phone a refusal currently means silent loss and then a wiped screen. Getting this right needs decisions (who sees a rejected record, what a deactivated carer's phone keeps) as well as code. It is the biggest piece of work found by these tests.
 - **Offline-safe identity.** The phone needs its own membership and agency ids, but `memberships` is not synced; today they are read at an online sign-in and cached. T4b shows the cache can outlive the membership: until the next start-up, the app kept running as a member who was no longer active.
 - **Phone variety.** One phone (the S9) needed WebSocket instead of the HTTP stream. Newer phones and other Android versions need a check before the pilot.
+
+(Written 2026-12-14. Since Task 13b a refused record is no longer lost; see the status table above.)
 
 Offline correctness itself held: across T1 to T5 no record was duplicated or leaked, and every record from an active member reached the server exactly once. The only saved record lost was in T4b, by the probe's designed drop. Separately, T5a lost half-typed text that had never been saved, after a force-stop (expected; item 5).

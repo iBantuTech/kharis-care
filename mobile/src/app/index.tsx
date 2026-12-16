@@ -3,11 +3,15 @@
 //
 // A note is saved on the phone at once (online or not) and PowerSync
 // uploads it when it can. Labels: "Waiting to upload" (still in the upload
-// queue), "Uploaded, waiting for confirmation" (left the phone, server copy
-// not back yet), "Saved" (the server's copy, with created_at, has arrived).
+// queue), "Uploaded, waiting for confirmation" (the server filed it, its
+// copy is not back yet), "Saved" (the server's copy, with created_at, has
+// arrived), "Rejected" (the server did not file it; a copy is kept in
+// held_notes, with the reason). A rejected note never looks uploaded.
+// The wording is the owner's (2026-12-16); see mobile/docs/held-notes.md.
 //
-// Sign-out is disabled while any note is waiting to upload (the user's
-// decision, 2026-12-12), so unsent notes can never be wiped by signing out.
+// Sign-out is disabled while any note exists only on this phone: waiting to
+// upload (the user's decision, 2026-12-12) or rejected and not sent
+// (Task 13b). So it can never be wiped by signing out.
 // Nothing on this screen is logged.
 
 import { useQuery, useStatus } from '@powersync/react-native';
@@ -27,13 +31,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { getCachedIdentity, type Identity } from '@/lib/identity';
 import {
   prepareSignOut,
-  queuedNoteIds,
+  removeAcceptedCopies,
   SavingClosedError,
   saveNote,
   startSync,
+  unfiledNoteIds,
   waitingUploadCount,
 } from '@/lib/powersync/database';
-import type { SyncProbeRow } from '@/lib/powersync/schema';
+import type { HeldNoteRow, SyncProbeRow } from '@/lib/powersync/schema';
 import { supabase } from '@/lib/supabase';
 
 const MAX_NOTE = 200;
@@ -48,7 +53,51 @@ const devTools: typeof import('@/components/dev-tools') | null = __DEV__
     require('@/components/dev-tools')
   : null;
 
-type NoteRow = Pick<SyncProbeRow, 'id' | 'note' | 'corrects' | 'device_created_at' | 'created_at'>;
+type NoteRow = Pick<SyncProbeRow, 'id' | 'note' | 'corrects' | 'device_created_at' | 'created_at'> &
+  // Set only on a rejected note.
+  Pick<HeldNoteRow, 'state' | 'reason_code'>;
+
+// The synced notes and this user's rejected ones, each note once:
+// - a note with a rejected copy is shown as rejected, never as uploaded;
+// - unless the server's copy has arrived (someone accepted it): then it is
+//   an ordinary saved note.
+// julianday(): the phone and the server write times slightly differently.
+const NOTES_SQL = `
+  SELECT * FROM (
+    SELECT id, note, corrects, device_created_at, created_at,
+           NULL AS state, NULL AS reason_code
+      FROM sync_probe
+     WHERE created_at IS NOT NULL OR id NOT IN (SELECT id FROM held_notes)
+    UNION ALL
+    SELECT id, note, corrects, device_created_at, NULL AS created_at,
+           state, reason_code
+      FROM held_notes
+     WHERE user_id = ?
+       AND id NOT IN (SELECT id FROM sync_probe WHERE created_at IS NOT NULL)
+  )
+  ORDER BY julianday(device_created_at) DESC`;
+
+// Why a note was rejected, in plain words.
+const ACCESS_CHANGED_TEXT =
+  'Your access changed before this note was saved. It is kept safely for your manager to decide.';
+const INVALID_TEXT =
+  'The system could not accept this note. It is kept safely. Please tell your manager.';
+const REJECTED_REASONS: Record<string, string> = {
+  author_not_active: ACCESS_CHANGED_TEXT,
+  access_changed: ACCESS_CHANGED_TEXT,
+  agency_contained:
+    "Your agency's account is on hold. This note is kept safely for the people above you to decide.",
+  invalid_record: INVALID_TEXT,
+  not_sent:
+    'This note could not be sent. It is still on this phone. Please tell your manager.',
+};
+const REJECTED_BANNER =
+  'Rejected means a note was not added to the records. It has not been lost. ' +
+  'The reason is under each note.';
+const NOT_SENT_BLOCKS_SIGN_OUT =
+  'You cannot sign out yet. A note that could not be sent is only on this phone.';
+
+const countNotes = (count: number) => `${count} ${count === 1 ? 'note' : 'notes'}`;
 
 function formatTime(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -67,19 +116,21 @@ export default function NotesScreen() {
   const colors = dark ? darkColors : lightColors;
 
   const status = useStatus();
-  const { data: notes } = useQuery<NoteRow>(
-    'SELECT id, note, corrects, device_created_at, created_at FROM sync_probe ORDER BY device_created_at DESC',
-  );
-
   const [identity, setIdentity] = useState<Identity | null>(null);
+  const { data: notes } = useQuery<NoteRow>(NOTES_SQL, [identity?.userId ?? '']);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // null until the first count is known: sign-out stays disabled until then.
   const [waiting, setWaiting] = useState<number | null>(null);
-  // Ids of notes still in the upload queue (for the labels).
-  const [queued, setQueued] = useState<Set<string>>(new Set());
+  // Ids of notes still in the upload queue and of rejected ones (for the
+  // labels), and the list they were read for.
+  const [queue, setQueue] = useState<{
+    ids: Set<string>;
+    rejected: Set<string>;
+    notes: readonly NoteRow[] | null;
+  }>({ ids: new Set(), rejected: new Set(), notes: null });
 
   useEffect(() => {
     getCachedIdentity().then(setIdentity);
@@ -89,11 +140,11 @@ export default function NotesScreen() {
   // the sync status or the list changes.
   useEffect(() => {
     let current = true;
-    Promise.all([waitingUploadCount(), queuedNoteIds()])
-      .then(([count, ids]) => {
+    Promise.all([waitingUploadCount(), unfiledNoteIds()])
+      .then(([count, { queued, rejected }]) => {
         if (!current) return;
         setWaiting(count);
-        setQueued(ids);
+        setQueue({ ids: queued, rejected, notes });
       })
       .catch(() => {
         if (current) setWaiting(null);
@@ -102,6 +153,17 @@ export default function NotesScreen() {
       current = false;
     };
   }, [status, notes]);
+
+  // A rejected note that someone accepted has come back as a saved note: its
+  // copy on this phone is no longer needed. The list already hides it.
+  useEffect(() => {
+    removeAcceptedCopies().catch(() => {
+      // Tried again the next time the list changes.
+    });
+  }, [notes]);
+
+  const rejected = notes.filter((note) => note.state).length;
+  const notSent = notes.filter((note) => note.state === 'not_sent').length;
 
   const trimmed = draft.trim();
   const canAdd =
@@ -144,11 +206,14 @@ export default function NotesScreen() {
     let attempted = true;
     try {
       // Closes the save gate, lets any save in progress finish, then counts
-      // the queue, so no note can slip in between the check and sign-out.
+      // the notes that exist only on this phone, so no note can slip in
+      // between the check and sign-out.
       const count = await prepareSignOut();
       if (count > 0) {
         attempted = false;
-        setWaiting(count);
+        const stillQueued = await waitingUploadCount();
+        setWaiting(stillQueued);
+        if (stillQueued === 0) setProblem(NOT_SENT_BLOCKS_SIGN_OUT);
         return;
       }
       // This phone only: the local session is removed first (works
@@ -185,14 +250,17 @@ export default function NotesScreen() {
     : waiting === null
       ? 'Checking uploads…'
       : waiting > 0
-        ? `${waiting} ${waiting === 1 ? 'note' : 'notes'} waiting to upload`
-        : 'All notes uploaded';
+        ? `${countNotes(waiting)} waiting to upload`
+        : rejected > 0
+          ? 'Nothing waiting to upload'
+          : 'All notes uploaded';
 
   const lastSync = status.lastSyncedAt
     ? `Last synced at ${status.lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
     : 'Not synced yet';
 
-  const signOutBlocked = waiting === null || waiting > 0 || signingOut || saving;
+  const signOutBlocked =
+    waiting === null || waiting > 0 || notSent > 0 || signingOut || saving;
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
@@ -210,9 +278,13 @@ export default function NotesScreen() {
 
             <View style={[styles.statusBox, { borderColor: colors.border }]}>
               <Text style={[styles.statusText, { color: colors.text }]}>{connection}</Text>
-              <Text style={[styles.statusText, { color: colors.text }]}>{uploads}</Text>
+              <Text style={[styles.statusText, { color: colors.text }]}>
+                {rejected > 0 ? `${uploads}. ${countNotes(rejected)} rejected.` : uploads}
+              </Text>
               <Text style={[styles.statusText, { color: colors.muted }]}>{lastSync}</Text>
             </View>
+
+            {rejected > 0 ? <Text style={styles.problem}>{REJECTED_BANNER}</Text> : null}
 
             <TextInput
               style={[styles.input, { color: colors.text, borderColor: colors.border }]}
@@ -246,13 +318,20 @@ export default function NotesScreen() {
           </View>
         }
         renderItem={({ item }) => {
-          // Three honest states: still in the upload queue; uploaded but
-          // the server's copy has not come back yet; server copy arrived.
-          const state = queued.has(item.id)
-            ? { text: 'Waiting to upload', style: styles.waitingLabel }
-            : item.created_at
-              ? { text: 'Saved', style: styles.savedLabel }
-              : { text: 'Uploaded, waiting for confirmation', style: styles.confirmingLabel };
+          // Four honest states. A note the server's copy of which has not
+          // arrived counts as waiting until the queue has been read for this
+          // very list, so a new note never looks uploaded, even briefly. So
+          // does a note just rejected, until the list catches up.
+          const inQueue =
+            queue.ids.has(item.id) ||
+            (!item.created_at && (queue.notes !== notes || queue.rejected.has(item.id)));
+          const state = item.state
+            ? { text: 'Rejected', style: styles.rejectedLabel }
+            : inQueue
+              ? { text: 'Waiting to upload', style: styles.waitingLabel }
+              : item.created_at
+                ? { text: 'Saved', style: styles.savedLabel }
+                : { text: 'Uploaded, waiting for confirmation', style: styles.confirmingLabel };
           return (
             <View style={[styles.note, { borderColor: colors.border }]}>
               <Text style={[styles.noteText, { color: colors.text }]}>{item.note}</Text>
@@ -260,6 +339,11 @@ export default function NotesScreen() {
                 {formatTime(item.device_created_at)}
               </Text>
               <Text style={[styles.label, state.style]}>{state.text}</Text>
+              {item.state ? (
+                <Text style={[styles.noteMeta, { color: colors.text }]}>
+                  {REJECTED_REASONS[item.reason_code ?? ''] ?? INVALID_TEXT}
+                </Text>
+              ) : null}
               {devTools ? (
                 <devTools.DevNoteExtras
                   id={item.id}
@@ -267,7 +351,7 @@ export default function NotesScreen() {
                   // Only a Saved note (the same test as the "Saved" label):
                   // a correction must never depend on a note that could
                   // still be refused.
-                  canCorrect={canAdd && !queued.has(item.id) && !!item.created_at}
+                  canCorrect={canAdd && !queue.ids.has(item.id) && !!item.created_at}
                   onCorrect={correctNote}
                 />
               ) : null}
@@ -284,6 +368,11 @@ export default function NotesScreen() {
                 You can sign out once all your notes have uploaded.
               </Text>
             ) : null}
+            {notSent > 0 ? (
+              <Text style={[styles.statusText, { color: colors.text }]}>
+                {NOT_SENT_BLOCKS_SIGN_OUT}
+              </Text>
+            ) : null}
             <Pressable
               onPress={signOut}
               disabled={signOutBlocked}
@@ -291,7 +380,9 @@ export default function NotesScreen() {
               accessibilityState={{ disabled: signOutBlocked }}
               style={({ pressed }) => [
                 styles.button,
-                styles.signOutButton,
+                // Blue when it can be tapped, like the other buttons; grey
+                // when it cannot.
+                signOutBlocked && styles.signOutBlocked,
                 (signOutBlocked || pressed) && styles.dimmed,
               ]}>
               <Text style={styles.buttonText}>{signingOut ? 'Signing out…' : 'Sign out'}</Text>
@@ -346,7 +437,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  signOutButton: { backgroundColor: '#444444' },
+  signOutBlocked: { backgroundColor: '#444444' },
   dimmed: { opacity: 0.5 },
   buttonText: { color: '#ffffff', fontSize: 20, fontWeight: '700' },
   note: { borderWidth: 1, borderRadius: 8, padding: 12, gap: 4 },
@@ -364,6 +455,7 @@ const styles = StyleSheet.create({
   savedLabel: { backgroundColor: '#dff3e4', color: '#145a2a' },
   waitingLabel: { backgroundColor: '#fff4d6', color: '#5c4400' },
   confirmingLabel: { backgroundColor: '#e6e6e6', color: '#333333' },
+  rejectedLabel: { backgroundColor: '#b3261e', color: '#ffffff' },
   empty: { fontSize: 17, paddingVertical: 16 },
   footer: { gap: 8, marginTop: 12 },
 });

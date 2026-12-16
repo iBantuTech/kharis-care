@@ -7,13 +7,14 @@
 // offline-safe identity design (open item).
 //
 // The copy also records whose notes are on the phone. While that user has
-// notes waiting to upload, nobody else may sign in on this phone (the
-// user's decision, 2026-12-12). The copy is deleted only after the local
-// data was cleared.
+// notes that exist only on this phone (waiting to upload, or rejected and
+// not sent), nobody else may sign in on it (the user's decision,
+// 2026-12-12). The copy is deleted only after the local data was cleared,
+// and it stays while rejected notes are kept for that user (Task 13b).
 
 import * as SecureStore from 'expo-secure-store';
 
-import { clearLocalData, waitingUploadCount } from '@/lib/powersync/database';
+import { clearLocalData, onlyOnPhoneCount, sendWaitingNotes } from '@/lib/powersync/database';
 import { supabase } from '@/lib/supabase';
 
 const STORE_KEY = 'kharis.identity';
@@ -32,8 +33,8 @@ const MESSAGES: Record<IdentityProblem, string> = {
     'If you are online, the server may be waking up: please try again in a few minutes.',
   not_active: 'This account is not active in an agency. Please speak to your manager.',
   other_user_notes:
-    'This phone holds notes from another user that have not uploaded yet. ' +
-    'That user must sign in first so the notes can upload.',
+    'This phone holds notes from another user that have not reached the server. ' +
+    'That user must sign in on this phone first, or speak to their manager.',
   failed: 'Something went wrong while checking your account. Please try again.',
 };
 
@@ -105,9 +106,10 @@ export async function resolveIdentity(userId: string): Promise<Identity> {
 
   if (cached && cached.userId !== userId) {
     // The phone still holds the previous user's data.
-    if ((await waitingUploadCount()) > 0) throw new IdentityError('other_user_notes');
-    // Nothing waiting: clear it so this user starts empty.
-    await clearLocalData();
+    if ((await onlyOnPhoneCount()) > 0) throw new IdentityError('other_user_notes');
+    // Nothing would be lost: clear it all, the previous user's rejected
+    // notes included (the server holds those), so this user starts empty.
+    await clearLocalData({ keepHeld: false });
     await clearIdentity();
   }
 
@@ -120,6 +122,13 @@ export async function resolveIdentity(userId: string): Promise<Identity> {
     // good enough. Never for a first sign-in.
     if (e instanceof IdentityError && e.problem === 'unreachable' && sameUserCopy) {
       return sameUserCopy;
+    }
+    // Deactivated with notes still waiting on this phone: send them before
+    // the app signs them out, so the server can hold them for a decision.
+    // Only this same user's notes. If sending fails, the notes stay on the
+    // phone and the next sign-in tries again.
+    if (e instanceof IdentityError && e.problem === 'not_active' && sameUserCopy) {
+      await sendWaitingNotes().catch(() => {});
     }
     throw e;
   }
