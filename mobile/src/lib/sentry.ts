@@ -242,13 +242,19 @@ export function clearSentryIdentity(): void {
 // A note was rejected in a way that needs a look from us (Task 13b):
 // 'invalid_record' points at a bug in the app, 'not_sent' means the only
 // copy is on one phone. A fixed text and the reason code: never the note's
-// text or id.
-export function reportRejectedNote(reason: 'invalid_record' | 'not_sent'): void {
+// text or id. The author's ids come with the call, because a deactivated
+// user's notes are sent before setSentryIdentity() has run.
+export function reportRejectedNote(
+  reason: 'invalid_record' | 'not_sent',
+  author: { userId: string; agencyId?: string },
+): void {
   try {
     // Each reason is its own Sentry issue, so one cannot hide the other's email.
     Sentry.captureMessage(`Rejected note: ${reason}`, {
       level: 'error',
       fingerprint: ['rejected-note', reason],
+      user: { id: author.userId },
+      tags: author.agencyId ? { agency_id: author.agencyId } : undefined,
     });
   } catch {
     // Reporting must never get in the way of keeping the note.

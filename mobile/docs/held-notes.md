@@ -100,12 +100,12 @@ Defined in `src/lib/powersync/schema.ts`. It is **local-only**: PowerSync never 
 
 **The log** gets the result, the reason code, the error code, the HTTP status and the error type. Never a note's text, a server message, a token or a session.
 
-**Sentry** is told about two reasons only, once per note:
+**Sentry** is told about two reasons only, at least once per note. (If the app dies in the middle and sends the note again, it may report twice; that only adds an event to the same issue.)
 
 - `invalid_record`: probably a bug in the app;
 - `not_sent`: the only copy of a note is on one phone.
 
-It receives a fixed text ("Rejected note: not_sent") with the usual user and agency ids. The other reasons are normal events, so they are not reported.
+It receives a fixed text ("Rejected note: not_sent") with the author's user and agency ids. They are passed with the report, because a deactivated carer's notes are sent before the app has set them in Sentry. The other reasons are normal events, so they are not reported.
 
 **Each reason is its own Sentry issue.** At first both fell into one issue, and the first `not_sent` sent no email because that issue was already open. `reportRejectedNote` in `src/lib/sentry.ts` now sets a separate group for each reason.
 
@@ -158,6 +158,7 @@ The deactivation, the decisions and the reactivation were run in the SQL editor 
 - **Rejected note text stays in the phone's storage while the carer is signed out.** On the data-protection list, to settle before real data.
 - **A full shelf makes notes wait.** With 100 held notes for one author, the next note that would be held is retried, and the notes behind it wait too.
 
+- **A stuck sign-in token can still delay the sign-out of a deactivated carer.** The 30-second limit covers the sending, the wait for a token included. But if the token is expiring at that very moment and its renewal never answers, Supabase's own sign-out waits for it too, and the opening screen stays longer. No note is lost. Belongs with the token work (item 2 in [sync-tests.md](sync-tests.md), section 10).
 - **Going back to an app version from before Task 13b is not safe while a note is marked "could not be sent".** The old version does not know about these copies: it would allow sign-out and never show them. First check on the current version that no note is waiting or could not be sent.
 
 **Not tested on the phone:** `access_changed` and `agency_contained`. They use the same path as `author_not_active`. The race behind `access_changed` needs the planned two-connection script.

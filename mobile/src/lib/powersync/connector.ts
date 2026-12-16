@@ -98,17 +98,34 @@ export function devWatchLostAnswer(listener: (state: DevLostAnswerState) => void
   };
 }
 
-// Saves the phone's own copy of a rejected note. Returns true the first
-// time, false when the copy was already there (the note was sent again).
+// Waits for the work, but no longer than the signal allows. Needed because
+// waiting for a new sign-in token cannot be cancelled. A request that gets
+// its token later is not sent: its signal is already aborted.
+async function untilAborted<T>(work: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  let stop = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(new Error('sync_probe upload stopped: time limit'));
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop);
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+// Saves the phone's own copy of a rejected note. Replaces an earlier copy
+// (the note was sent again).
 async function keepRejectedNote(
   database: CommonPowerSyncDatabase,
   userId: string,
   entry: CrudEntry,
   state: 'held' | 'not_sent',
   reason: HeldReason | 'not_sent',
-): Promise<boolean> {
-  return database.writeTransaction(async (tx) => {
-    const before = await tx.getOptional('SELECT id FROM held_notes WHERE id = ?', [entry.id]);
+): Promise<void> {
+  await database.writeTransaction(async (tx) => {
     await tx.execute('DELETE FROM held_notes WHERE id = ?', [entry.id]);
     await tx.execute(
       `INSERT INTO held_notes
@@ -125,7 +142,6 @@ async function keepRejectedNote(
         new Date().toISOString(),
       ],
     );
-    return !before;
   });
 }
 
@@ -147,7 +163,7 @@ async function uploadEntry(
 
   // Whose note it is, for the rejected copy. Read before sending, so a
   // refused note can always be kept.
-  const { data: auth } = await supabase.auth.getSession();
+  const { data: auth } = await untilAborted(supabase.auth.getSession(), signal);
   const userId = auth.session?.user.id;
   if (!userId) throw new Error('sync_probe upload will retry: no session');
 
@@ -160,8 +176,8 @@ async function uploadEntry(
     p_corrects: entry.opData?.corrects ?? null,
     p_device_created_at: entry.opData?.device_created_at ?? null,
   });
-  // A cancelled request comes back with status 0, so it counts as "retry".
-  const response = await (signal ? request.abortSignal(signal) : request);
+  // Cancelled at the time limit: this throws, and the note stays queued.
+  const response = await untilAborted(signal ? request.abortSignal(signal) : request, signal);
   const result = classifyUpload(response);
   const problem = describeProblem(response.error, response.status);
 
@@ -179,12 +195,14 @@ async function uploadEntry(
   // Rejected: the copy first. If saving it fails, this throws and the note
   // stays in the queue.
   const reason = result.kind === 'held' ? result.reason : 'not_sent';
-  const firstTime = await keepRejectedNote(database, userId, entry, result.kind, reason);
+  await keepRejectedNote(database, userId, entry, result.kind, reason);
   console.warn(
     `sync_probe upload: ${result.kind}, reason ${reason}${result.known ? '' : ' (not recognised)'}, ${problem}`,
   );
-  if (firstTime && (reason === 'invalid_record' || reason === 'not_sent')) {
-    reportRejectedNote(reason);
+  // Every time, also when the copy was already there: the app may have died
+  // before it could report. A repeat only adds an event to the same issue.
+  if (reason === 'invalid_record' || reason === 'not_sent') {
+    reportRejectedNote(reason, { userId, agencyId: entry.opData?.agency_id });
   }
   return 'rejected';
 }
