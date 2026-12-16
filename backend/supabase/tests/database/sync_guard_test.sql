@@ -59,9 +59,9 @@ select is(
                               order by t.pubname::text collate "C", t.tablename::text collate "C"), '')
      from pg_publication_tables t
     where t.schemaname = 'public'
-      and t.tablename in ('audit_events', 'staff_profiles')),
+      and t.tablename in ('audit_events', 'staff_profiles', 'held_records')),
   '',
-  'S07 audit_events and staff_profiles are in no publication, ever');
+  'S07 audit_events, staff_profiles and held_records are in no publication, ever');
 
 select * from finish();
 rollback;

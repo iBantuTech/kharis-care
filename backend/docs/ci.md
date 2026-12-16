@@ -89,7 +89,7 @@ Two tests stop anything new from slipping in unnoticed. They fail until the owne
 | A new RPC in `public` | F01 (and F02 if `anon` can call it) | Decide who may call it; add it to F01. |
 | A new callable helper in `private` | F03 or F04 | Decide; normally it should not be callable at all. |
 | A table added to the `powersync` publication, a publication made "for all tables" or for a whole schema, or a table added to any other publication | `sync_guard_test.sql` S01 to S05 | An owner's decision: PowerSync reads every row and change of every published table. Update S04 and `sync_probe_test.sql` B01 and [sync-probe.md](sync-probe.md). |
-| A never-publish table published | S07 | Never allowed. Audit events, staff profiles, and in future government ID, pay and family tables. |
+| A never-publish table published | S07 | Never allowed. Audit events, staff profiles, held records, and in future government ID, pay and family tables. |
 
 ## 8. How the guards were proven (2026-12-13)
 

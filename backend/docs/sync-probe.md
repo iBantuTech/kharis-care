@@ -2,7 +2,7 @@
 
 Status: designed by the user and the planner for Task 9 (Phase 0). The table, the helper, the restricted publication and the Sync Streams config were approved by the user on 2026-12-11. Do not change a rule here without the user's agreement.
 
-Built in migration 18 (`20261211103500_sync_probe.sql`) and migration 19 (`20261211134509_sync_probe_writer_fence.sql`), the writer fence. Tests: `supabase/tests/database/sync_probe_test.sql`. Sync config: `backend/powersync/sync-rules.yaml`.
+Built in migration 18 (`20261211103500_sync_probe.sql`) and migration 19 (`20261211134509_sync_probe_writer_fence.sql`), the writer fence. Since Task 13 the phone's way in is a function that files a note or holds it (migrations 20 and 21): see [held-records.md](held-records.md). Tests: `supabase/tests/database/sync_probe_test.sql`. Sync config: `backend/powersync/sync-rules.yaml`.
 
 ## Purpose
 
@@ -31,15 +31,21 @@ The full column list, keys, checks and index are in [schema-map.md](schema-map.m
 
 Why signed-in users may insert directly here, unlike every other table: PowerSync uploads the phone's queued writes through the Supabase API **as the signed-in user**, so RLS is what checks them. Inserts are fenced like every other write (migration 19, after review). An active coordinator, manager or admin takes the agency lock. A carer does not. Then the writer's own membership is re-read and held until the insert commits, so a deactivation or containment at the same moment either comes first, and the insert is refused, or waits for it.
 
+**The upload door (Task 13).** `public.submit_probe_note` files a note here, or puts it on the held shelf with a reason when it cannot be filed, so it is never lost. Rules and results are in [held-records.md](held-records.md).
+
+- The direct insert above still works until the phone changes over (Task 13b). A note refused there is **not** held. A note that is already on the held shelf, undecided or dismissed, cannot be inserted directly by its author (migration 21). Whether to revoke that right afterwards is a later decision.
+- The fence has one exception (migration 21): someone above the author may add the author's note when they accept it from the held shelf, in the same transaction. The insert policy still refuses this for a direct insert through the API.
+- An accepted note keeps its author and its original times. Its `created_at` is when the server first received it, which can be days before it was filed here.
+
 The helper `private.current_membership_id()` returns the caller's membership id only while that membership is active. The policies use it.
 
 ## The publication rule
 
 The publication `powersync` lists **only** `sync_probe` and `memberships`.
 
-- The PowerSync service reads **every row and every change** of every table in the publication, whether a sync stream uses it or not. Adding a table to it is a decision for the user, never a quiet change. Audit events, staff profiles, government ID and similar tables must never be in it.
+- The PowerSync service reads **every row and every change** of every table in the publication, whether a sync stream uses it or not. Adding a table to it is a decision for the user, never a quiet change. Audit events, staff profiles, held records, government ID and similar tables must never be in it.
 - `memberships` is in it only because the sync stream looks up the user's active membership. It is **never** sent to a phone. Because it is replicated, a deactivation stops that member's sync.
-- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events or staff profiles are published. How to read and fix a failure: [ci.md](ci.md).
+- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events, staff profiles or held records are published. How to read and fix a failure: [ci.md](ci.md).
 - Known trade-off (fake data only for now): PowerSync's service sees every `memberships` column, `full_name` included. Decide before real data whether to limit the publication's columns.
 - Check it with:
 
@@ -55,7 +61,7 @@ The publication `powersync` lists **only** `sync_probe` and `memberships`.
 ## Checklist: adding a table to a sync stream or the publication
 
 1. The owner decides. PowerSync will see every row and every column of the table.
-2. Never audit events, staff profiles, government ID, pay or family tables.
+2. Never audit events, staff profiles, held records, government ID, pay or family tables.
 3. A new migration adds it to the publication. On hosted, `powersync_role` also needs `select` on it, granted in the SQL editor by the owner.
 4. Update `sync_guard_test.sql` S04 and `sync_probe_test.sql` B01 (both list the publication's exact tables), and add any new never-publish table to S07.
 5. A new table also needs its row in `pg_temp.carer_expected` in `carer_attack_test.sql`.
@@ -88,16 +94,19 @@ No secrets are recorded here or anywhere in the repo. Passwords were typed only 
 In this order:
 
 1. Remove the `my_sync_probe` stream from `backend/powersync/sync-rules.yaml`, then deploy the change in the PowerSync dashboard. Otherwise PowerSync errors on the missing table.
-2. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user).
-3. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
-4. Remove the app code that uses the table.
-5. Dropping `sync_probe` breaks three test files on purpose (Task 11 guards); fix them in the same task:
-   - `carer_attack_test.sql` stops at the fixture, because `pg_temp.build()` inserts `sync_probe` rows. Remove that insert, the `sync_probe` row in `pg_temp.carer_expected`, the `sync_probe:insert(…)` entry in W01's expected text, W11 to W14 and the `pg_temp.ins` helper, and lower `plan(50)` to `plan(46)`. If `current_membership_id` is dropped too, remove it from F03.
+2. Decide what happens to the held records that came from the probe (`held_records.target_table = 'sync_probe'`). Rows there can never be deleted, so `sync_probe` must stay an allowed value in `held_records_target_table_check` for as long as any exist.
+3. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user). The same migration drops or replaces `public.submit_probe_note` and the probe part of `public.accept_held_record`: both use the table, and Postgres does not warn about that when the table is dropped.
+4. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
+5. Remove the app code that uses the table.
+6. Dropping `sync_probe` breaks six test files (some on purpose, the Task 11 guards); fix them in the same task:
+   - `carer_attack_test.sql` stops at the fixture, because `pg_temp.build()` inserts `sync_probe` rows. Remove that insert, the `sync_probe` row in `pg_temp.carer_expected`, the `sync_probe:insert(…)` entry in W01's expected text, W11 to W14 and the `pg_temp.ins` helper, and lower `plan(53)` to `plan(49)`. If `submit_probe_note` is dropped, also remove it from F01, and remove F25 or rewrite it for the function that replaces it (removing it makes the plan 48). If `current_membership_id` is dropped too, remove it from F03.
    - `sync_guard_test.sql` S04: remove `public.sync_probe` from the expected list.
    - `sync_probe_test.sql`: drop the file with the table (its B01 to B02 publication checks are covered by the sync guard).
+   - `held_records_test.sql`, `held_record_decisions_test.sql` and `held_records_isolation_test.sql`: they send and accept probe notes. Rewrite them for the first real table.
 
 ## Status
 
-- Done: the table, its tests (772 tests in 22 files pass, Task 11), the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
+- Done: the table, its tests, the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
 - Migration 19 is applied locally and on hosted.
+- Migrations 20 and 21 (held records, Task 13) are applied locally only; the owner pushes them to hosted after the pull request is merged. The suite is 939 tests in 25 files.
 - Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.
