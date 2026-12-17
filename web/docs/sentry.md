@@ -7,7 +7,7 @@ Fake data only, in tests and in this document.
 | Item | Value |
 |---|---|
 | Sentry project | `kharis-care-web` (Next.js), organisation `ibantu-technologies`, EU region |
-| SDK | `@sentry/nextjs` 11.27.0, with Next.js 16.5.0 |
+| SDK | `@sentry/nextjs` 11.27.0, with Next.js 16.5.3 (since 17 Dec 2026; see [mobile/docs/packages.md](../../mobile/docs/packages.md)) |
 | DSN | `NEXT_PUBLIC_SENTRY_DSN` in the gitignored `web/.env.local`; the name only is in `.env.example`. The browser and the server use the same DSN |
 | Release name | `kharis-care-web@<version from web/package.json>`, for example `@0.1.0` |
 | Environment | `development` under `next dev`, `production` in a production build |
