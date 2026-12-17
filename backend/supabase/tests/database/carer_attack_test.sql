@@ -116,7 +116,8 @@ $$;
 -- Every member sets their own phone (a staff profile and an event each), coord
 -- adds one client (responsible: coord), the manager deactivates deact, and
 -- every member gets one sync_probe row (operator path). carer1 also gets one
--- held record (operator path, so no event).
+-- held record (operator path, so no event). carer1 and carer2 each get one
+-- visit to the client (operator path, so no event).
 create function pg_temp.build(p text) returns void
 language plpgsql as $$
 declare
@@ -151,6 +152,11 @@ begin
     'select public.add_client(%L, null, %L, %L, null, %L, %L, null, null, %L)',
     'Attack Testclient ' || upper(p), '1950-05-05', '1 Test Lane', 'Testville', 'ZZ9 9ZZ',
     pg_temp.mid(p || '.coord')));
+
+  insert into public.visits (agency_id, client_id, assigned_member_id, planned_start, planned_end, created_by)
+  select ag, pg_temp.client_of(p), pg_temp.mid(p || '.' || r),
+         '2027-01-10 09:00+00', '2027-01-10 10:00+00', pg_temp.mid(p || '.coord')
+    from unnest(array['carer1', 'carer2']) r;
 
   perform pg_temp.do_as(p || '.manager', format('select public.deactivate_member(%L)',
     pg_temp.mid(p || '.deact')));
@@ -187,7 +193,8 @@ insert into pg_temp.carer_expected values
   ('memberships',           '1',   '6',   '0',   'a carer sees only themselves; coordinator and above the whole agency'),
   ('role_surface_settings', '4',   '4',   '0',   'own agency only, one row per role'),
   ('staff_profiles',        '1',   '6',   '0',   'own profile; coordinator and above the whole agency'),
-  ('sync_probe',            '1',   '6',   '0',   'own rows; coordinator and above the whole agency (throwaway, dropped after G1)');
+  ('sync_probe',            '1',   '6',   '0',   'own rows; coordinator and above the whole agency (throwaway, dropped after G1)'),
+  ('visits',                '1',   '2',   '0',   'own visits only; coordinator and above the whole agency; nothing once deactivated');
 
 -- Every row in a public table, counted as postgres (for 'all').
 create function pg_temp.total(t text) returns text language plpgsql as $$
@@ -374,11 +381,11 @@ select is(
      from pg_proc p
     where p.pronamespace = 'public'::regnamespace
       and has_function_privilege('authenticated', p.oid, 'execute')),
-  'accept_held_record, add_client, add_member, change_client_responsible, change_member_role, '
-  'deactivate_member, dismiss_held_record, my_team, reactivate_member, reassign_member, '
-  'rename_member, set_client_status, submit_probe_note, update_client_details, '
+  'accept_held_record, add_client, add_member, add_visit, cancel_visit, change_client_responsible, '
+  'change_member_role, deactivate_member, dismiss_held_record, my_team, reactivate_member, '
+  'reassign_member, rename_member, set_client_status, submit_probe_note, update_client_details, '
   'update_staff_hours, update_staff_phone',
-  'F01 signed-in users may call exactly the 16 known RPCs (a new one needs a decision)');
+  'F01 signed-in users may call exactly the 18 known RPCs (a new one needs a decision)');
 select is(
   (select coalesce(string_agg(p.proname::text, ', ' order by p.proname::text collate "C"), '')
      from pg_proc p

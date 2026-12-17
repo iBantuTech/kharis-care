@@ -41,11 +41,11 @@ The helper `private.current_membership_id()` returns the caller's membership id 
 
 ## The publication rule
 
-The publication `powersync` lists **only** `sync_probe` and `memberships`.
+The publication `powersync` lists `clients` (with a column list), `memberships`, `sync_probe` and `visits` (`clients` and `visits` since Task 16; see [visits.md](visits.md)), and nothing else.
 
 - The PowerSync service reads **every row and every change** of every table in the publication, whether a sync stream uses it or not. Adding a table to it is a decision for the user, never a quiet change. Audit events, staff profiles, held records, government ID and similar tables must never be in it.
 - `memberships` is in it only because the sync stream looks up the user's active membership. It is **never** sent to a phone. Because it is replicated, a deactivation stops that member's sync.
-- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events, staff profiles or held records are published. How to read and fix a failure: [ci.md](ci.md).
+- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events, staff profiles or held records are published. Since Task 16, S08 and S09 also guard the `clients` column list. How to read and fix a failure: [ci.md](ci.md).
 - Known trade-off (fake data only for now): PowerSync's service sees every `memberships` column, `full_name` included. Decide before real data whether to limit the publication's columns.
 - Check it with:
 
@@ -56,14 +56,14 @@ The publication `powersync` lists **only** `sync_probe` and `memberships`.
     from pg_publication p order by pubname;
   ```
 
-  Expected: `powersync`, `false`, `public.memberships, public.sync_probe`; `supabase_realtime`, `false`, no tables.
+  Expected: `powersync`, `false`, `public.clients, public.memberships, public.sync_probe, public.visits`; `supabase_realtime`, `false`, no tables.
 
 ## Checklist: adding a table to a sync stream or the publication
 
 1. The owner decides. PowerSync will see every row and every column of the table.
 2. Never audit events, staff profiles, held records, government ID, pay or family tables.
-3. A new migration adds it to the publication. On hosted, `powersync_role` also needs `select` on it, granted in the SQL editor by the owner.
-4. Update `sync_guard_test.sql` S04 and `sync_probe_test.sql` B01 (both list the publication's exact tables), and add any new never-publish table to S07.
+3. A new migration adds it to the publication. On hosted, `powersync_role` also needs `select` on it, granted in the SQL editor by the owner. When the table has a column list, grant `select` on only the published columns.
+4. Update `sync_guard_test.sql` S04 and `sync_probe_test.sql` B01 (both list the publication's exact tables), and add any new never-publish table to S07. A column list is guarded too (S08 and S09 for `clients`).
 5. A new table also needs its row in `pg_temp.carer_expected` in `carer_attack_test.sql`.
 6. Change `backend/powersync/sync-rules.yaml`, then validate and deploy it in the PowerSync dashboard.
 7. Update this file and [schema-map.md](schema-map.md).
@@ -78,6 +78,8 @@ One stream, `my_sync_probe`, switched on for every signed-in user: it sends a us
 
 The phone receives only the signed-in member's **own** rows, owners and managers included. The database would let a coordinator or above read the agency's rows, but the stream does not send them. Decide what the real streams send to whom.
 
+Since Task 16 the file has two real streams as well: `my_visits` (the member's own non-cancelled visits) and `my_visit_clients` (the approved client columns, for the clients of those visits). Who receives what, and how it is proven: [visits.md](visits.md).
+
 ## How the hosted side was set up (2026-12-11)
 
 No secrets are recorded here or anywhere in the repo. Passwords were typed only into the dashboards.
@@ -88,6 +90,7 @@ No secrets are recorded here or anywhere in the repo. Passwords were typed only 
 4. **Client auth.** "Use Supabase Auth" on, "Development tokens" off, the legacy JWT secret left empty. The Supabase project signs tokens with an **ECC (P-256)** key, which PowerSync checks without any secret.
 5. **Sync Streams.** The file above was validated and deployed.
 6. **Test data.** Three logins created in Authentication > Users with auto-confirm: `owner.a@test.local`, `carer.a@test.local`, `owner.b@test.local`. "Allow new users to sign up" is off. A one-off script in `notes/` (gitignored) created "Test Agency A" (Owner A, Carer A under Owner A, added through `add_member`) and "Test Agency B" (Owner B).
+7. **Task 16.** `powersync_role` also needs `select` on `visits` and on the 11 published `clients` columns only. The steps and the order (push, grants, then deploy the streams) are in [visits.md](visits.md).
 
 ## Removing it after G1
 
@@ -95,7 +98,7 @@ In this order:
 
 1. Remove the `my_sync_probe` stream from `backend/powersync/sync-rules.yaml`, then deploy the change in the PowerSync dashboard. Otherwise PowerSync errors on the missing table.
 2. Decide what happens to the held records that came from the probe (`held_records.target_table = 'sync_probe'`). Rows there can never be deleted, so `sync_probe` must stay an allowed value in `held_records_target_table_check` for as long as any exist.
-3. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds only `memberships` until the real tables are added (each one a decision for the user). The same migration drops or replaces `public.submit_probe_note` and the probe part of `public.accept_held_record`: both use the table, and Postgres does not warn about that when the table is dropped.
+3. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds `clients`, `memberships` and `visits`. The same migration drops or replaces `public.submit_probe_note` and the probe part of `public.accept_held_record`: both use the table, and Postgres does not warn about that when the table is dropped.
 4. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
 5. Remove the app code that uses the table.
 6. Dropping `sync_probe` breaks six test files (some on purpose, the Task 11 guards); fix them in the same task:
@@ -109,4 +112,5 @@ In this order:
 - Done: the table, its tests, the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
 - Migration 19 is applied locally and on hosted.
 - Migrations 20 and 21 (held records, Task 13) are applied locally only; the owner pushes them to hosted after the pull request is merged. The suite is 939 tests in 25 files.
+- Task 16 (2026-12-18): `visits` and `clients` (column list) added to the publication, with two new streams. The suite is 1,049 tests in 28 files.
 - Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.
