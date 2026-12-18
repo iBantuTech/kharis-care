@@ -98,7 +98,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 4. In the SQL editor (or with the service role), run:
    `select private.erase_client('<client id>', 'ERASE-2027-001');`
    It must run under READ COMMITTED (the default).
-5. Check that the client is gone, that a `client.erased` event holds the reference, that no held record still points at the client (`select count(*) from public.held_records where client_id = '<client id>';` gives 0), that no visit is left (`select count(*) from public.visits where client_id = '<client id>';` gives 0), and that no copy is left (`select count(*) from public.carer_client_details where client_id = '<client id>';` gives 0).
+5. Check that the client is gone, that a `client.erased` event holds the reference, that no held record still points at the client (`select count(*) from public.held_records where client_id = '<client id>';` gives 0), that no visit is left (`select count(*) from public.visits where client_id = '<client id>';` gives 0; a visit event cannot exist without its visit, so none is left either), and that no copy is left (`select count(*) from public.carer_client_details where client_id = '<client id>';` gives 0).
 6. Record the outcome alongside the letter.
 
 ### Rules
@@ -106,7 +106,9 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 - **Never put a name in the reference.** It is kept forever in the audit log.
 - **An erased id is never erased again.** The function refuses any id that already has a `client.erased` event, in any agency, so a delayed retry cannot erase a different record. Operators never insert a client with a chosen id; new clients always get a fresh one.
 - The function takes the agency lock, re-reads the client, deletes everything that points at it (held records are emptied), then the client, and writes `client.erased` (source `operator`, no actor, `details = {"request_ref": ...}`).
-- Held records can point at a client (none does yet: only test notes are held today). They are **emptied, not deleted** (migration 21): the content, the client link and the dismiss note go; the row stays with its ids, codes and decision. See [held-records.md](held-records.md).
+- Held records can point at a client: held visit events do, whenever their visit is known (migration 27). They are **emptied, not deleted** (migration 21): the content, the client link and the dismiss note go; the row stays with its ids, codes and decision. See [held-records.md](held-records.md).
+- **Visit events** (migration 28), the check-ins and check-outs with their locations, are deleted first, then their visits. Nothing else can ever delete a visit event.
+- **A phone that sends after the erasure:** the event is held without its location, because there is no client left to link it to. It can only be dismissed. See [visits.md](visits.md).
 - **Visits** (migration 23) are deleted with the client, cancelled ones included. Their `visit.*` events stay (ids and codes only).
 - **The carer's copy** in `carer_client_details` (migration 25) is deleted with the client.
 - **Every later task that adds a table with a `client_id` must add it to `erase_client`**, at the `-- ERASE: add every table with a client_id here` marker, children before parents.
@@ -136,5 +138,6 @@ Contact details, next of kin, allergies and notes: a separate task, each field w
 - `operator_discharge_test.sql` (24): the operator's discharge: who may run it, its refusals, that only the status changes, its one event, and the responsible-person rule afterwards, a contained agency included.
 - `client_isolation_test.sql` (1): `set_client_status` refuses to run outside READ COMMITTED, with the generic message.
 - `held_record_decisions_test.sql` (E01 to E10): erasing a client empties their held records and leaves another client's alone.
+- `visit_event_rules_test.sql` (E01 to E12, L01 to L05): erasing a client deletes their visit events, empties the held ones and leaves no location behind, also when a phone sends afterwards.
 - `visit_functions_test.sql` (E01 to E05): erasing a client deletes their visits and keeps the events; `sync_guard_test.sql` (S08, S09): the copy's 11 columns; S07: `clients` is never published.
 - `carer_client_details_test.sql` (24): the copy follows its client, nobody reads it through the API, and erasure removes it.

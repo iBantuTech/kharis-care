@@ -14,7 +14,7 @@
 -- Catalogue checks only; nothing is written. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(9);
+select plan(11);
 
 select ok(exists (select 1 from pg_publication p
                    where p.pubname = 'powersync' and not p.puballtables),
@@ -38,8 +38,8 @@ select is(
   (select coalesce(string_agg(t.schemaname::text || '.' || t.tablename::text, ', '
                               order by t.schemaname::text || '.' || t.tablename::text collate "C"), '')
      from pg_publication_tables t where t.pubname = 'powersync'),
-  'public.carer_client_details, public.memberships, public.sync_probe, public.visits',
-  'S04 powersync holds exactly carer_client_details, memberships, sync_probe and visits (a new table needs the owner''s decision)');
+  'public.carer_client_details, public.memberships, public.sync_probe, public.visit_events, public.visits',
+  'S04 powersync holds exactly carer_client_details, memberships, sync_probe, visit_events and visits (a new table needs the owner''s decision)');
 
 select is(
   (select coalesce(string_agg(t.pubname::text || ': ' || t.schemaname::text || '.' || t.tablename::text, ', '
@@ -83,6 +83,25 @@ select is(
   'client_id, agency_id, display_name, preferred_name, date_of_birth, address_line1, '
   'address_line2, town, postcode, latitude, longitude',
   'S09 powersync publishes carer_client_details with exactly those 11 columns');
+
+-- Both tables are published whole, so a new column would reach PowerSync at
+-- once. A change here needs the owner's decision, and a look at
+-- backend/powersync/sync-rules.yaml.
+select is(
+  (select array_to_string(t.attnames, ', ')
+     from pg_publication_tables t
+    where t.pubname = 'powersync' and t.schemaname = 'public' and t.tablename = 'visit_events'),
+  'id, agency_id, visit_id, membership_id, kind, occurred_at, received_at, latitude, '
+  'longitude, accuracy_m, location_unavailable, late_entry',
+  'S10 powersync publishes visit_events with exactly its 12 columns');
+
+select is(
+  (select array_to_string(t.attnames, ', ')
+     from pg_publication_tables t
+    where t.pubname = 'powersync' and t.schemaname = 'public' and t.tablename = 'visits'),
+  'id, agency_id, client_id, assigned_member_id, planned_start, planned_end, created_by, '
+  'created_at, cancelled_at, cancelled_by, cancel_reason',
+  'S11 powersync publishes visits with exactly its 11 columns');
 
 select * from finish();
 rollback;
