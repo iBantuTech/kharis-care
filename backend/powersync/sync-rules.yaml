@@ -10,10 +10,13 @@
 # another agency can never match):
 #   my_sync_probe     their OWN sync_probe rows (throwaway, removed after G1).
 #   my_visits         their own visits that are not cancelled.
-#   my_visit_clients  for the clients of those visits, ONLY the columns a carer
-#                     may receive (the same 11 the publication carries; see
-#                     backend/docs/visits.md). A cancelled visit drops out, and
-#                     with it a client the user has no other visit with.
+#   my_visit_clients  for the clients of those visits, ONLY the 11 columns a
+#                     carer may receive, read from the narrow copy
+#                     carer_client_details (migration 25). clients itself is
+#                     never published: PowerSync's first copy of a table reads
+#                     every column. A cancelled visit drops out, and with it a
+#                     client the user has no other visit with. See
+#                     backend/docs/visits.md.
 # Coordinators and above receive only their own assigned visits here; the
 # agency-wide view is the web dashboard (Phase 2).
 #
@@ -52,10 +55,10 @@ streams:
   my_visit_clients:
     auto_subscribe: true
     query: |
-      SELECT id, agency_id, display_name, preferred_name, date_of_birth,
+      SELECT client_id AS id, agency_id, display_name, preferred_name, date_of_birth,
              address_line1, address_line2, town, postcode, latitude, longitude
-      FROM clients
-      WHERE id IN (
+      FROM carer_client_details
+      WHERE client_id IN (
         SELECT client_id FROM visits
         WHERE cancelled_at IS NULL
           AND assigned_member_id IN (

@@ -4,7 +4,7 @@
 -- Rules: backend/docs/visits.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(56);
+select plan(57);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -294,7 +294,7 @@ end $$;
 select is(pg_temp.cv('k', pg_temp.vid('v3'), 'staff_unavailable'), 'ok:1',
   'C14 a visit whose assignee was deactivated can still be cancelled');
 
--- ===== K01-K05: audit events =====
+-- ===== K01-K06: audit events =====
 select ok(exists (select 1 from public.audit_events e
                    where e.action = 'visit.added'
                      and e.subject_type = 'visit' and e.subject_id = pg_temp.vid('v1')
@@ -315,10 +315,21 @@ select is((select count(*)::int from public.audit_events e where e.action = 'vis
 select is((select count(*)::int from public.audit_events e where e.action = 'visit.cancelled'), 4,
   'K04 one visit.cancelled per accepted call; refused calls wrote none');
 select is((select count(*)::int from public.audit_events e
+            where (e.action = 'visit.added'
+                   and not ((select count(*) from jsonb_object_keys(e.details)) = 2
+                            and e.details->>'client' ~ '^[0-9a-f-]{36}$'
+                            and e.details->>'assigned' ~ '^[0-9a-f-]{36}$'))
+               or (e.action = 'visit.cancelled'
+                   and not ((select count(*) from jsonb_object_keys(e.details)) = 1
+                            and e.details->>'reason' in ('client_cancelled', 'client_unavailable',
+                                                         'staff_unavailable', 'created_in_error', 'other')))),
+  0,
+  'K05 every visit.added holds exactly client and assigned (ids); every visit.cancelled exactly a catalogue reason');
+select is((select count(*)::int from public.audit_events e
             where e.action like 'visit.%'
               and e.details::text ~* '(owner|admin|manager|coord|carer|testclient|fake|street|town)'),
   0,
-  'K05 no visit event holds a name, address or other text');
+  'K06 no visit event holds a name, address or other text');
 
 -- ===== E01-E05: erase_client deletes the client's visits =====
 do $$
