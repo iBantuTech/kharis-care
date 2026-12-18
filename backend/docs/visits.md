@@ -1,14 +1,14 @@
-# Visits: the plan of a visit, who sees it, and what a carer's phone receives
+# Visits: the plan, what happened, who sees it, and what a carer's phone receives
 
-Status: designed by the user and the planner for Task 16 (Phase 1); decisions confirmed by the user on 2026-12-18. This is the source of truth for visits. Do not change a rule here without the user's agreement.
+Status: designed by the user and the planner for Task 16 (the plan) and Task 16b (visit events); decisions confirmed by the user on 2026-12-18. This is the source of truth for visits. Do not change a rule here without the user's agreement.
 
-Built in migration 22 (`20261217223255_visits.sql`: the table), migration 23 (`20261217224737_visit_functions.sql`: the functions and erasure) migration 24 (`20261217230103_publish_visits.sql`: publishes visits) and migration 25 (`20261217234846_carer_client_details.sql`: the narrow copy of client details for phones, added in review). Sync config: `backend/powersync/sync-rules.yaml`.
+Built in migration 22 (`20261217223255_visits.sql`: the table), migration 23 (`20261217224737_visit_functions.sql`: the functions and erasure) migration 24 (`20261217230103_publish_visits.sql`: publishes visits) and migration 25 (`20261217234846_carer_client_details.sql`: the narrow copy of client details for phones, added in review). Task 16b added migration 26 (`20261218110607_visit_events.sql`: the events table), migration 27 (`20261218111736_submit_visit_event.sql`: the upload door and the held shelf), migration 28 (`20261218113949_visit_event_rules.sql`: cancelling and erasing) and migration 29 (`20261218120043_publish_visit_events.sql`). Sync config: `backend/powersync/sync-rules.yaml`.
 
 ## Purpose
 
 A visit row is the **plan**: which client, who goes, and when. What actually happened is recorded separately:
 
-- Check-in and check-out will be **visit events** (Task 16b): permanent records that are never edited. A late or offline check-in, a forgotten check-out added later, and a correction each become their own record.
+- Check-in and check-out are **visit events** (`public.visit_events`, below): permanent records that are never edited. Phase 2 designs corrections as records of their own.
 - **Hours worked come from the events** (check-out time minus check-in time), not from the plan.
 - The visit row has **no status column** and nothing the phone updates.
 
@@ -18,7 +18,7 @@ Rows hold ids, times and codes only: never a name or free text.
 
 | Column | Why it exists |
 |---|---|
-| `id` | Permanent visit id. Visit events (Task 16b) will point at it. |
+| `id` | Permanent visit id. Visit events point at it. |
 | `agency_id` | The tenant wall. Every read filters on it. |
 | `client_id` | Who the visit is for. Linked with `agency_id` to a client of the same agency. |
 | `assigned_member_id` | Who does the visit. Linked with `agency_id` to a member of the same agency. |
@@ -39,7 +39,89 @@ Rows hold ids, times and codes only: never a name or free text.
 
 **Left out on purpose:** a status column (progress comes from events), `updated_at` (nothing edits a visit except cancelling it), free-text reasons, geostamp and distance fields (Phase 2), a day field (see "The window"), and notes.
 
-## Rules
+## What happened: `public.visit_events`
+
+One row is one fact: this member checked in to (or out of) this visit, at this time, here. The phone makes it; nobody ever edits it.
+
+| Column | Why it exists |
+|---|---|
+| `id` | Made on the phone, so sending an event twice can never create two. |
+| `agency_id` | The tenant wall. |
+| `visit_id` | Which visit. Linked with `agency_id`, so never another agency's visit. |
+| `membership_id` | The author: the member whose phone made it. Linked with `agency_id`. |
+| `kind` | `check_in` or `check_out`. |
+| `occurred_at` | When it happened, by the **phone's** clock. |
+| `received_at` | When the **server** first received it (for a late entry: when it was held). Trust this one for ordering: phone clocks drift. |
+| `latitude`, `longitude` | The raw location, to 6 decimals. Empty when there is none. |
+| `accuracy_m` | How exact it is, in metres. Empty when the phone does not say. |
+| `location_unavailable` | True exactly when there is no location. |
+| `late_entry` | True only when someone above the author filed it from the held shelf. |
+
+**Rules**
+
+- **One check-in and one check-out per visit.** A second one is held (`already_recorded`), never lost.
+- **The order is not checked.** A check-out without a check-in is stored: an order rule would fail carers who are offline.
+- **An event for a cancelled visit is stored.** The care happened.
+- Latitude is -90 to 90, longitude -180 to 180, accuracy 0 or more. The time must be a real moment, not "infinity".
+- **Append-only on every path**, the SQL editor and the service role included: "Visit events cannot be changed or deleted". The one exception is `private.erase_client`, which names the client in a setting that lasts only for its own transaction (`kharis.erasing_client`); then only the events of that client's visits can go.
+- **Storing an event writes no audit event:** it is itself a permanent record with an author and times. Holding and deciding are audited (see [held-records.md](held-records.md)).
+
+**Left out on purpose:** `client_id` (the visit gives it), free text, a status, and distance or mismatch columns (Phase 2).
+
+**Who can read events through the API**
+
+| Who | Reads |
+|---|---|
+| Active coordinator, manager, admin | every event of the agency, a deactivated author's included |
+| Active carer | only the events they wrote |
+| Deactivated members, other agencies, platform staff, `anon` | nothing |
+| Service role | everything (read only) |
+
+## The upload door: `public.submit_visit_event`
+
+```
+submit_visit_event(
+  p_id uuid, p_agency_id uuid, p_membership_id uuid, p_visit_id uuid,
+  p_kind text, p_occurred_at timestamptz,
+  p_latitude numeric, p_longitude numeric, p_accuracy_m numeric,
+  p_location_unavailable boolean
+) returns jsonb
+```
+
+The only way a phone can send an event. Signed-in users only. It answers like `submit_probe_note`: `{"outcome": ..., "reason_code": ...}` with `stored`, `duplicate`, `held` or `already_held`. What each outcome means for the phone is in [held-records.md](held-records.md).
+
+### Reason codes, and the words for the phone
+
+| Code | When | Plain words |
+|---|---|---|
+| `author_not_active` | The author is deactivated. | Your account was not active when this arrived. Your manager will decide. |
+| `access_changed` | The author's access changed while it was being sent. | Your access changed while this was being sent. Your manager will decide. |
+| `agency_contained` | The agency has no active member left. | Your agency's access is paused. This is kept safely. |
+| `visit_not_assigned` | The visit is not the author's, or was not found. | This visit is not on your list. Your manager will decide. |
+| `already_recorded` | The visit already has an event of this kind. | This visit already has a check-in (or check-out). Your manager will decide. |
+| `invalid_record` | A missing visit id, unknown kind, bad time, bad location, or an id used by someone else's event. A bug in our app. | Something in this record was not right. Your manager will decide. |
+
+- **One code for "not yours" and "not found",** another agency's visit included, so the answer does not say whether a visit exists. Another agency's visit can never be told from an unknown one. One small gap remains inside an agency: see "Known gaps".
+- **An event with no known visit is held without its location** (decided by the user on 2026-12-18). There is no client to link it to, so an erasure could never find it, and it may be an erased client's home. Who, when and which visit are kept, with `location_removed: true`. It can only be dismissed.
+
+### The order of the checks
+
+1. Signed in, READ COMMITTED, and the refusals that raise an error.
+2. The author lock; then already filed (`duplicate`) or already on the shelf (`already_held`).
+3. The write fence: an active non-carer takes the agency lock, then the author is re-read and held. Not active or changed: held.
+4. The visit's client, then the visit, are locked.
+5. Bad content, then not the author's visit, then an id already used, then a second event of the same kind: held.
+6. Stored.
+
+The errors, the size limit (4,096 bytes) and the limit of 100 held records per author are the same as for `submit_probe_note`: see [held-records.md](held-records.md). When it raises an error, the phone must keep its copy.
+
+**For the app (Task 17):** some phones report a negative accuracy when they have no real location. Send those as `location_unavailable`.
+
+## The author and the visit can differ
+
+An accepted event stays the **author's**, even when the visit is a colleague's (they covered it). Accepting one for a colleague's visit also needs the client's branch: the person must be above the author **and** be the client's responsible person or above them (decided by the user on 2026-12-18). Otherwise one branch could fill another branch's visit and stop it from being cancelled. Details in [held-records.md](held-records.md). The author's phone then receives the event **without the visit**; the colleague's phone receives the visit without the event. The screens must cope with both. Coordinators see everything.
+
+## Rules for the plan
 
 - **Who may be assigned:** any active member in the scheduler's branch, **themselves included** (small agencies have coordinators who do visits).
 - **Which clients:** only an `active` client gets a new visit ("on hold" and "discharged" get none). Changing a client's status later does not touch its existing visits (Phase 2 decides that).
@@ -104,6 +186,9 @@ The client's responsible person, or anyone above them, cancels a visit once with
 | Not a member / deactivated | You are not a member of an agency / Your access changed while this request was running |
 | A carer (even on their own visit); unknown visit, another agency's, or outside your branch | You cannot change this visit |
 | Already cancelled | This visit is already cancelled |
+| It has any event, a check-in or a check-out | This visit has already started |
+
+An event still on the held shelf does not block cancelling, and can be accepted afterwards.
 
 Rota screens and changing a visit's times or carer come in Phase 2. Until then, a wrong visit is cancelled (`created_in_error`) and scheduled again. Run the functions from the SQL editor as the scheduler's signed-in identity (see "Running a function as someone" below).
 
@@ -120,7 +205,7 @@ Rota screens and changing a visit's times or carer come in Phase 2. Until then, 
 
 The phone reads from PowerSync, not the API, so the filter lives in the `powersync` publication and in `backend/powersync/sync-rules.yaml`.
 
-**The publication** adds `visits` (migration 24; all columns: ids, times and codes) and **`carer_client_details`** (migration 25). **`clients` itself is never published** (guarded by `sync_guard_test.sql` S07).
+**The publication** adds `visits` (migration 24; all columns: ids, times and codes), **`carer_client_details`** (migration 25) and `visit_events` (migration 29; all columns, the raw location included). **`clients` itself is never published** (guarded by `sync_guard_test.sql` S07).
 
 **Why a separate table:** PowerSync's first copy of a published table runs `SELECT *` and ignores a publication column list. This was found in the review of Task 16 by reading PowerSync's source code. So the client columns a phone may receive live in their own narrow table, and PowerSync never reads `clients`, whatever query it runs.
 
@@ -149,26 +234,31 @@ The phone reads from PowerSync, not the API, so the filter lives in the `powersy
 
 **The streams** (all switched on automatically for every signed-in user, and only while their membership is active):
 
-- `my_visits`: their own visits that are not cancelled: `id, agency_id, client_id, assigned_member_id, planned_start, planned_end`.
-- `my_visit_clients`: the 11 approved client columns from `carer_client_details` (on the phone a table of the same name, with `id` = the client id), for the clients of those visits. A cancelled visit drops out, and with it a client the user has no other visit with.
+- `my_visits`: their own visits, **cancelled ones included**: `id, agency_id, client_id, assigned_member_id, planned_start, planned_end, cancelled_at`. The phone shows "Cancelled" when `cancelled_at` is set. The cancel reason is not sent.
+- `my_visit_events`: the events they **wrote**, all 12 columns, whoever the visit belongs to.
+- `my_visit_clients`: the 11 approved client columns from `carer_client_details` (on the phone a table of the same name, with `id` = the client id), for the clients of their visits.
 - `my_sync_probe`: unchanged (throwaway, removed after G1).
+
+**Cancelling a visit no longer removes the client from the phone** (decided by the user on 2026-12-18, so a carer can see whose visit was cancelled). Until the server-side window exists, a client stays on the phone as long as the carer has any visit with them, past or cancelled. Acceptable only with fake data.
+
+**On the phone the types change** (expected; confirm in the proof): ids, times, `latitude`, `longitude` and `accuracy_m` arrive as text, `location_unavailable` and `late_entry` as 0 or 1.
 
 **Who receives what**
 
-- A carer: their own non-cancelled visits and those visits' clients (11 columns). Never another carer's visits, another agency's data, or a client they have no visit with.
-- Coordinators and above: the same streams, so only visits assigned to themselves. Nothing agency-wide: the manager side is the web dashboard (Phase 2).
+- A carer: their own visits, those visits' clients (11 columns), and the events they wrote. Never another carer's visits or events, another agency's data, or a client they have no visit with.
+- Coordinators and above: the same streams, so only visits assigned to themselves and events they wrote. Nothing agency-wide: the manager side is the web dashboard (Phase 2).
 - A deactivated member: nothing.
 - **Carers have no API read of `clients`** (decided in Task 16), nor of `carer_client_details`: the stream is the only door, and it sends only the approved columns. `carer_attack_test.sql` keeps the carer's `clients` count at 0 and refuses everyone on `carer_client_details`.
-- PowerSync's service itself sees every row of the published tables (all agencies): `visits` and the 11-column copies in `carer_client_details`, never `clients`. Each user receives only what their streams select.
+- PowerSync's service itself sees every row of the published tables (all agencies): `visits`, `visit_events` (every check-in's time and location) and the 11-column copies in `carer_client_details`, never `clients`. This is on the list for the data-protection adviser. Each user receives only what their streams select.
 
 ## The window: how far back and ahead
 
 **The owner's rule (2026-12-18):** a carer's phone shows visits for the **next 7 days and the last 2 days**. Older history (for example "my hours last month") is read **online** through the API, which already lets a carer read their own visits.
 
-- **Task 16 sends every non-cancelled own visit**, past and future. Sync streams cannot read the clock, so a server-side window needs a stored day on each visit and a small nightly job that moves the window. That is its own small task.
+- **Today every own visit and every own event is sent**, past, future and cancelled. Sync streams cannot read the clock, so a server-side window needs a stored day on each visit and a small nightly job that moves the window. That is its own small task.
 - **Until then the app screens apply the rule** (Task 17).
-- **The server-side window must come before the pilot.** PowerSync limits each user to 1,000 lookup results by default, and every non-cancelled visit counts, past ones included (our reading of the docs). A carer doing 8 visits a day would reach it in about 4 months, and their sync would stop with `PSYNC_S2305`. It also keeps old clients' details off phones.
-- **A cancelled visit disappears from the phone;** it is not shown as "Cancelled". Task 17 decides whether a carer must see a cancellation.
+- **The server-side window must come before the pilot.** PowerSync limits each user to 1,000 lookup results by default, and every visit counts, past and cancelled ones included (our reading of the docs). A carer doing 8 visits a day would reach it in about 4 months, and their sync would stop with `PSYNC_S2305`. It also keeps old clients' details off phones.
+- **The window must cover visits, cancelled visits, events and clients alike.**
 
 ## CHECKPOINT before real data
 
@@ -176,7 +266,8 @@ The phone reads from PowerSync, not the API, so the filter lives in the `powersy
 
 - the columns of `carer_client_details` (in particular `date_of_birth`);
 - every column of every published table, `memberships.full_name` included (an open item since Task 9);
-- that the server-side window exists.
+- the event locations in `visit_events`, and that PowerSync holds them for every agency;
+- that the server-side window exists and covers cancelled visits, events and clients.
 
 Whether any of this may be held on a phone is for the data-protection adviser, not this document.
 
@@ -184,9 +275,9 @@ Whether any of this may be held on a phone is for the data-protection adviser, n
 
 ## Erasure
 
-`private.erase_client` deletes the client's visits, cancelled ones included (migration 23), and the client's copy in `carer_client_details` (migration 25), before it deletes the client. Visits hold only ids, times and codes, so nothing is kept. The `visit.added` and `visit.cancelled` events stay: they hold ids and codes only, like `client.erased`. See [clients.md](clients.md).
+`private.erase_client` deletes, in this order: the events of the client's visits (migration 28), the visits, cancelled ones included (migration 23), the client's copy in `carer_client_details` (migration 25), and then the client. Held events of that client are emptied, not deleted (see [held-records.md](held-records.md)). The `visit.added` and `visit.cancelled` audit events stay: they hold ids and codes only, like `client.erased`. See [clients.md](clients.md).
 
-Task 16b must add visit events to `erase_client` (children before parents: events, then visits).
+**A phone that sends after the erasure:** the visit no longer exists. A new, valid event from an active author is held as `visit_not_assigned`; from a deactivated author as `author_not_active`. Either way it is held without its location. An event that was **already held** before the erasure and is sent again gets `already_held` with its old reason, and nothing new is kept.
 
 ## Audit events
 
@@ -215,60 +306,122 @@ For a cancellation, use `select public.cancel_visit('<visit id>', 'client_cancel
 
 ## Hosted setup (the owner does this, after the pull request is merged)
 
-In this order. Deploying the streams first fails, because PowerSync cannot find the tables.
+In this order. Deploying the streams first fails, because PowerSync cannot find the table. Tables from Task 16 are already set up.
 
-1. **Push.** `npx supabase migration list --remote`, then `npx supabase db push --dry-run --remote`, then `npx supabase db push --remote` (migrations 22 to 25).
+1. **Push.** `npx supabase migration list --remote`, then `npx supabase db push --dry-run --remote` (it must list exactly migrations 26 to 29), then `npx supabase db push --remote`.
 2. **PowerSync's database login.** In the SQL editor:
 
    ```sql
-   grant select on public.visits, public.carer_client_details to powersync_role;
+   grant select on public.visit_events to powersync_role;
    ```
 
-   `powersync_role` never gets any right on `clients`. Check it:
+   `powersync_role` never gets any right on `clients` or `held_records`. Check it:
 
    ```sql
    select has_table_privilege('powersync_role', 'public.clients',
             'select,insert,update,delete,truncate,references,trigger')
           or has_any_column_privilege('powersync_role', 'public.clients',
             'select,insert,update,references') as clients_any,
+          has_table_privilege('powersync_role', 'public.held_records',
+            'select,insert,update,delete,truncate,references,trigger')
+          or has_any_column_privilege('powersync_role', 'public.held_records',
+            'select,insert,update,references') as held_any,
           has_table_privilege('powersync_role', 'public.visits', 'select') as visits,
+          has_table_privilege('powersync_role', 'public.visit_events', 'select') as events,
           has_table_privilege('powersync_role', 'public.carer_client_details', 'select') as details;
    ```
 
-   Expected: `false` (no right at all on `clients`, table or column), `true`, `true`.
+   Expected: `false`, `false`, `true`, `true`, `true`.
 3. **Streams.** Paste `backend/powersync/sync-rules.yaml` into the PowerSync dashboard (Sync Streams editor), validate, then deploy.
 
 ## Stream proof checklist (after the hosted setup)
 
-pgTAP cannot test what PowerSync sends. This is checked by hand in the PowerSync dashboard. **Fake data only**, emails ending `@test.local`.
+pgTAP cannot test what PowerSync sends. This is checked by hand in the PowerSync dashboard. **Fake data only**, emails ending `@test.local`. The logins `owner.a`, `carer.a`, `carer2.a` and `carer.b`, the clients and the visits from Task 16 are already there.
 
-### Fake set-up on hosted
+### Two blocks for the SQL editor
 
-1. In Supabase Authentication > Users, create with auto-confirm: `carer2.a@test.local` and `carer.b@test.local`.
-2. As **Owner A** (the block above): `add_member` Carer 2 A as `carer`; `add_client` one client, with Owner A's membership id as the responsible person; `add_visit` two visits for Carer A and one for Carer 2 A, all to that client.
-3. As **Owner B**: `add_member` Carer B as `carer`; `add_client` one client; `add_visit` one visit for Carer B.
+**Run something as Owner A** (put one call in place of the last `select`):
+
+```sql
+begin;
+select set_config('request.jwt.claims',
+  json_build_object('sub', (select id from auth.users where email = 'owner.a@test.local'),
+                    'role', 'authenticated')::text, true);
+set local role authenticated;
+select public.reactivate_member('<membership id>');
+commit;
+```
+
+**Send a check-in as a carer** (change the email and the visit id):
+
+```sql
+begin;
+select set_config('request.jwt.claims',
+  json_build_object('sub', (select id from auth.users where email = 'carer.a@test.local'),
+                    'role', 'authenticated')::text, true);
+set local role authenticated;
+select public.submit_visit_event(gen_random_uuid(), m.agency_id, m.id, '<visit id>',
+         'check_in', now(), 51.500000, -0.120000, 12, false)
+  from public.memberships m where m.user_id = (select auth.uid());
+commit;
+```
+
+### Before the check
+
+1. As Owner A, reactivate Carer 2 A (deactivated at the end of the Task 16 proof).
+2. As Owner A, add a second fake client. It prints the new client id:
+
+   ```sql
+   select public.add_client('Test Client A2', null, '1940-01-01', '2 Fake Street', null,
+            'Faketown', 'ZZ1 1ZZ', null, null,
+            (select m.id from public.memberships m where m.user_id = (select auth.uid())));
+   ```
+
+   Then make sure of these visits, all **not cancelled and with no event** (use `add_visit` as Owner A):
+   - Carer A: one with Test Client A1, and **exactly one** with Test Client A2.
+   - Carer 2 A: one with Test Client A1.
+3. List what is really there. **These numbers are the expected answers;** do not trust old notes:
+
+   ```sql
+   select m.full_name, m.id as membership_id, v.id as visit_id, v.client_id, v.planned_start,
+          v.cancelled_at is not null as cancelled,
+          (select count(*) from public.visit_events e where e.visit_id = v.id) as events
+     from public.visits v
+     join public.memberships m on m.agency_id = v.agency_id and m.id = v.assigned_member_id
+    order by m.full_name, v.planned_start;
+   ```
 
 ### The check
 
 1. In the PowerSync dashboard, Client Auth: switch **Development tokens ON** (Development instance only; fake data only).
-2. Open **Sync Test**, enter a user id (from Authentication > Users), and connect. It shows the synced tables and rows, and has a SQL console on that user's copy. Do this for each user below.
-3. When finished, switch **Development tokens OFF** again and check that it shows off. Development tokens expire after 12 hours anyway.
+2. Open **Sync Test**, enter a user id (from Authentication > Users), and connect. Do this for each user below.
 
-| User | `visits` | `carer_client_details` | Never present |
-|---|---|---|---|
-| Carer A | exactly their 2 visits, with only `id, agency_id, client_id, assigned_member_id, planned_start, planned_end` | exactly 1 (Agency A's client), with only the 11 approved columns | `status`, `responsible_member_id`, `created_at`, `updated_at`; any `memberships` row; Carer 2 A's visit; anything of Agency B |
-| Carer 2 A | exactly their 1 visit | the same 1 client | Carer A's visits; anything of Agency B |
-| Carer B | exactly their 1 visit | only Agency B's client | anything of Agency A |
+| User | `visits` | `carer_client_details` | `visit_events` | Never present |
+|---|---|---|---|---|
+| Carer A | exactly their visits in the list, **cancelled ones included**, with only 7 columns: `id, agency_id, client_id, assigned_member_id, planned_start, planned_end, cancelled_at` | the clients of those visits (11 columns) | none yet | `cancelled_by`, `cancel_reason`; any `memberships`, `clients` or `held_records` row; Carer 2 A's visits; anything of Agency B |
+| Carer 2 A | exactly theirs, cancelled ones included | the clients of those visits | none yet | Carer A's visits; anything of Agency B |
+| Carer B | exactly theirs | only Agency B's client | none yet | anything of Agency A |
 
-Useful queries in the Sync Test SQL console: `select * from visits;`, `select * from carer_client_details;`, and a check that no `memberships` or `clients` table holds rows.
+PowerSync leaves out empty fields, so an uncancelled visit shows no `cancelled_at`.
 
-### Live changes
+**Reading the Sync Test:**
 
-1. As Owner A, `add_visit` a third visit for Carer A: it appears in Carer A's Sync Test.
-2. As Owner A, `cancel_visit` one of Carer A's visits: it disappears.
-3. Cancel all of Carer 2 A's visits: their client disappears from Carer 2 A's copy (Carer A still has it).
-4. As Owner A, `add_visit` a new visit for Carer 2 A: check that **both** the visit and its client arrive in Carer 2 A's Sync Test.
-5. Deactivate Carer 2 A (as Owner A, `deactivate_member`): check that **both** the visit and the client are gone. (Step 4 makes sure there was something to lose, so this proves the membership filter works.)
+- Its SQL box runs only the **first** statement: one query per run.
+- Read current rows with `select * from visits;` (or `visit_events`, `carer_client_details`). If a table is missing from the list, use `select type, id, data from ps_untyped;`.
+- **Never count rows in `ps_oplog`:** it holds one record per bucket, so a row in two buckets shows twice.
+- Tables that arrive later can lag: wait a moment and run the query again.
+
+### Live changes (stay connected; do not reconnect)
+
+Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
+
+1. **Own event arrives.** Connected as Carer A, send a check-in as Carer A on their visit with Test Client A1: it appears in `visit_events` with the 12 columns (`late_entry` 0, `location_unavailable` 0).
+2. **A colleague's event never arrives.** Still connected as Carer A, send a check-in as Carer 2 A on their own visit: nothing changes on Carer A's copy, also after a minute.
+3. **A cancelled visit stays, and so does its client.** As Owner A, `cancel_visit` Carer A's only visit with Test Client A2: the visit stays on Carer A's copy, now with `cancelled_at`, and Test Client A2 stays too. No other visit keeps that client there, so this proves the rule.
+4. **A started visit cannot be cancelled.** As Owner A, try to cancel the visit from step 1: "This visit has already started", and nothing changes.
+5. **A held event does not arrive.** Send a second check-in as Carer A for the visit from step 1: nothing arrives. `select status, reason_code from public.held_records where target_table = 'visit_events';` in the SQL editor shows it as `held`, `already_recorded`.
+6. **The colleague's own copy, and deactivation empties it.** Connect as Carer 2 A: their event from step 2 is there, and Carer A's is not. Stay connected and deactivate them as Owner A: visits, events and clients are all gone (0 buckets). Step 2 made sure there was an event to lose.
+7. **Switch Development tokens OFF** and check that the page shows them off.
 
 ### What to do if it fails
 
@@ -277,19 +430,21 @@ Useful queries in the Sync Test SQL console: `select * from visits;`, `select * 
 1. **Stop the feed at the source, at once** (the owner, in the SQL editor):
 
    ```sql
-   alter publication powersync drop table public.visits, public.carer_client_details;
-   revoke select on public.visits, public.carer_client_details from powersync_role;
+   alter publication powersync drop table public.visits, public.visit_events, public.carer_client_details;
+   revoke select on public.visits, public.visit_events, public.carer_client_details from powersync_role;
    ```
 
    Revoking alone is **not** enough: an established replication feed keeps carrying changes of every table in the publication. Removing the tables from the publication is what stops it. Verify with the publication query in [sync-probe.md](sync-probe.md): `powersync` must show only `memberships` and `sync_probe`. This is an emergency step: hosted now differs from the migrations until step 4.
 2. **If everything must stop at once,** also stop the PowerSync instance in its dashboard.
-3. **Stop the phones:** paste the previous `sync-rules.yaml` (without `my_visits` and `my_visit_clients`) into the dashboard and deploy it.
-4. **Make it permanent:** a new migration, with the planner, that removes the two tables from the publication and applies cleanly whether or not step 1 already ran; it updates S04 and B01.
+3. **Stop the phones:** paste the previous `sync-rules.yaml` (without `my_visits`, `my_visit_events` and `my_visit_clients`) into the dashboard and deploy it.
+4. **Make it permanent:** a new migration, with the planner, that removes the three tables from the publication and applies cleanly whether or not step 1 already ran; it updates S04, S09 to S11 and B01.
 5. **What none of this proves:** that copies PowerSync already received were cleared. The data is fake; if it must be cleared from PowerSync's storage, ask PowerSync how.
 
 ### Expected answers recorded
 
-**Run 1: 18 December 2026, hosted `kharis-care-dev` (migrations 1 to 25), streams version 5. Result: PASS.**
+**Run 2 (Task 16b, visit events and cancelled visits): not done yet.** Record the date, the migrations, the streams version and each answer here.
+
+**Run 1: 18 December 2026, hosted `kharis-care-dev` (migrations 1 to 25), streams version 5 (Task 16: cancelled visits were not sent then). Result: PASS.**
 
 - Hosted setup: push of migrations 22 to 25 clean; `powersync_role` check `false`, `true`, `true`; publication = carer_client_details, memberships, sync_probe, visits; existing notes still sync (S9 note reached Saved).
 - Carer A: exactly 2 visits, 6 columns; 1 client. The client columns end at `longitude`; empty fields (`preferred_name`, `address_line2`) are left out by PowerSync. No `status`, `responsible_member_id`, `created_at`, `updated_at`, no memberships or clients table.
@@ -299,15 +454,22 @@ Useful queries in the Sync Test SQL console: `select * from visits;`, `select * 
 - Development tokens switched ON for the run and OFF afterwards.
 - Tool notes: the Sync Test SQL box runs only the first statement. Views for tables that arrive later may not appear in the list; then read the current rows with `select type, id, data from ps_untyped;` (or `ps_data__<table>` when it exists). `ps_oplog` is PowerSync's per-bucket record, not the current table: a row in two buckets appears twice, so do not count rows there. Live changes 4 and 5 were read from `ps_oplog`; each table was in one bucket, so those results stand.
 
+## Known gaps
+
+- **A held event shows whether its location was removed.** Someone who already knows the id of a colleague's visit, in their own agency, could tell from their own held record that the visit exists. Ids are random, and the record no longer shows the client. The content stays readable because managers need it to decide.
+- **A check-in made by mistake cannot be undone,** and its visit can no longer be cancelled. Corrections come in Phase 2; they need a design, because a visit takes only one check-in and one check-out today.
+- **Races are not tested.** Two connections at once are needed. The two-connection script must cover: a check-in against `cancel_visit`, against `erase_client` and against `accept_held_record`; a carer deactivated or promoted while sending; `add_visit` and `cancel_visit` against each other.
+- **Flags for Phase 2 (nothing shows these yet):** a check-out without a check-in, an event on a cancelled visit, a late entry, and a phone clock far from `received_at`.
+- **Someone with nobody above them** (the owner) cannot have their own held events decided; see [held-records.md](held-records.md).
+
 ## Not built yet
 
-- Visit events (check-in, check-out), the upload door and the held-shelf extension: Task 16b.
 - The mobile screens: Task 17.
-- Rota screens, changing a visit's times or carer, geostamp and distance: Phase 2.
+- Real notes and task ticks: Task 18.
+- Rota screens, changing a visit's times or carer, corrections, geostamp and distance: Phase 2.
 - The server-side window (day field and nightly job): before the pilot.
 - Client details (contacts, next of kin, allergies, notes): a separate planner task.
 - What happens to existing visits when a client goes on hold or is discharged: Phase 2.
-- Cancelling a visit that already has check-in events: Task 16b.
 
 ## Tests
 
@@ -315,5 +477,9 @@ Useful queries in the Sync Test SQL console: `select * from visits;`, `select * 
 - `visit_functions_test.sql` (57): `add_visit` and `cancel_visit` for each role, every refusal, the audit events (K05: the exact shape of every visit event; K06: no text), erasure with visits, and the grants.
 - `visits_isolation_test.sql` (2): both functions refuse to run outside READ COMMITTED.
 - `carer_client_details_test.sql` (24): the copy's protection, that it follows its client on every path, the guard, no API read for anyone, erasure, and the keys.
-- `sync_guard_test.sql` S04, S07, S08, S09 and `sync_probe_test.sql` B01: the publication's exact tables, `clients` never published, and the copy's 11 columns.
-- `carer_attack_test.sql`: the `visits` row (carer 1, coordinator 2, deactivated 0), the `carer_client_details` row (permission denied for everyone), the carer's `clients` count still 0, and F01 with `add_visit` and `cancel_visit`.
+- `visit_events_test.sql` (52): the events table's protection, links and checks, the append-only guard, and who sees what.
+- `visit_event_upload_test.sql` (105): the upload door, every reason code and error, accept, dismiss, who may decide, a visit of another branch, and the hidden client link.
+- `visit_events_isolation_test.sql` (1): the door refuses to run outside READ COMMITTED.
+- `visit_event_rules_test.sql` (30): a started visit cannot be cancelled, erasure with events, and a phone that sends afterwards.
+- `sync_guard_test.sql` S04, S07 to S11 and `sync_probe_test.sql` B01: the publication's exact tables, `clients` never published, the copy's 11 columns, and the exact columns of `visit_events` and `visits`.
+- `carer_attack_test.sql`: the `visits` and `visit_events` rows (carer 1, coordinator 2, deactivated 0), F27 (no sending as a colleague), the `carer_client_details` row (permission denied for everyone), the carer's `clients` count still 0, and F01 with `add_visit`, `cancel_visit` and `submit_visit_event`.

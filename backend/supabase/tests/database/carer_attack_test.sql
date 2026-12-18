@@ -12,7 +12,7 @@
 -- Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(53);
+select plan(54);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -117,7 +117,7 @@ $$;
 -- adds one client (responsible: coord), the manager deactivates deact, and
 -- every member gets one sync_probe row (operator path). carer1 also gets one
 -- held record (operator path, so no event). carer1 and carer2 each get one
--- visit to the client (operator path, so no event).
+-- visit to the client (operator path, so no event) and one check-in on it.
 create function pg_temp.build(p text) returns void
 language plpgsql as $$
 declare
@@ -157,6 +157,13 @@ begin
   select ag, pg_temp.client_of(p), pg_temp.mid(p || '.' || r),
          '2027-01-10 09:00+00', '2027-01-10 10:00+00', pg_temp.mid(p || '.coord')
     from unnest(array['carer1', 'carer2']) r;
+
+  insert into public.visit_events
+    (id, agency_id, visit_id, membership_id, kind, occurred_at, location_unavailable)
+  select pg_temp.u(p || '.event.' || r), ag, v.id, v.assigned_member_id, 'check_in',
+         '2027-01-10 09:01+00', true
+    from unnest(array['carer1', 'carer2']) r
+    join public.visits v on v.agency_id = ag and v.assigned_member_id = pg_temp.mid(p || '.' || r);
 
   perform pg_temp.do_as(p || '.manager', format('select public.deactivate_member(%L)',
     pg_temp.mid(p || '.deact')));
@@ -199,6 +206,7 @@ insert into pg_temp.carer_expected values
   ('role_surface_settings', '4',   '4',   '0',   'own agency only, one row per role'),
   ('staff_profiles',        '1',   '6',   '0',   'own profile; coordinator and above the whole agency'),
   ('sync_probe',            '1',   '6',   '0',   'own rows; coordinator and above the whole agency (throwaway, dropped after G1)'),
+  ('visit_events',          '1',   '2',   '0',   'own events only; coordinator and above the whole agency; nothing once deactivated'),
   ('visits',                '1',   '2',   '0',   'own visits only; coordinator and above the whole agency; nothing once deactivated');
 
 -- Every row in a public table, counted as postgres (for 'all').
@@ -380,7 +388,7 @@ select is(pg_temp.try_as('authenticated', pg_temp.u('a.carer1'),
   'ok:0',
   'W16 Carer 1 cannot rename Agency B (0 rows)');
 
--- ===== F01-F26: functions =====
+-- ===== F01-F27: functions =====
 select is(
   (select string_agg(p.proname::text, ', ' order by p.proname::text collate "C")
      from pg_proc p
@@ -388,9 +396,9 @@ select is(
       and has_function_privilege('authenticated', p.oid, 'execute')),
   'accept_held_record, add_client, add_member, add_visit, cancel_visit, change_client_responsible, '
   'change_member_role, deactivate_member, dismiss_held_record, my_team, reactivate_member, '
-  'reassign_member, rename_member, set_client_status, submit_probe_note, update_client_details, '
+  'reassign_member, rename_member, set_client_status, submit_probe_note, submit_visit_event, update_client_details, '
   'update_staff_hours, update_staff_phone',
-  'F01 signed-in users may call exactly the 18 known RPCs (a new one needs a decision)');
+  'F01 signed-in users may call exactly the 19 known RPCs (a new one needs a decision)');
 select is(
   (select coalesce(string_agg(p.proname::text, ', ' order by p.proname::text collate "C"), '')
      from pg_proc p
@@ -512,6 +520,13 @@ select is(pg_temp.try_as('authenticated', pg_temp.u('a.coord'),
     format('select public.accept_held_record(%L)', pg_temp.held_of('b'))),
   'error:You cannot decide this record',
   'F26 the coordinator cannot accept Agency B''s held record');
+select is(pg_temp.try_as('authenticated', pg_temp.u('a.carer1'),
+    format('select public.submit_visit_event(%L, %L, %L, %L, %L, now(), null, null, null, true)',
+      pg_temp.u('f27'), pg_temp.u('a.agency'), pg_temp.mid('a.carer2'),
+      (select v.id from public.visits v where v.assigned_member_id = pg_temp.mid('a.carer2')),
+      'check_out')),
+  'error:You can only send records as yourself, in your own agency',
+  'F27 Carer 1 cannot send a visit event as Carer 2');
 
 -- ===== P01-P03: private objects and sequences =====
 select is(
