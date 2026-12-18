@@ -217,7 +217,7 @@ For a cancellation, use `select public.cancel_visit('<visit id>', 'client_cancel
 
 In this order. Deploying the streams first fails, because PowerSync cannot find the tables.
 
-1. **Push.** `npx supabase migration list --remote`, then `npx supabase db push --dry-run --remote`, then `npx supabase db push --remote` (migrations 22 to 24).
+1. **Push.** `npx supabase migration list --remote`, then `npx supabase db push --dry-run --remote`, then `npx supabase db push --remote` (migrations 22 to 25).
 2. **PowerSync's database login.** In the SQL editor:
 
    ```sql
@@ -227,12 +227,15 @@ In this order. Deploying the streams first fails, because PowerSync cannot find 
    `powersync_role` never gets any right on `clients`. Check it:
 
    ```sql
-   select has_table_privilege('powersync_role', 'public.clients', 'select') as clients,
+   select has_table_privilege('powersync_role', 'public.clients',
+            'select,insert,update,delete,truncate,references,trigger')
+          or has_any_column_privilege('powersync_role', 'public.clients',
+            'select,insert,update,references') as clients_any,
           has_table_privilege('powersync_role', 'public.visits', 'select') as visits,
           has_table_privilege('powersync_role', 'public.carer_client_details', 'select') as details;
    ```
 
-   Expected: `false`, `true`, `true`.
+   Expected: `false` (no right at all on `clients`, table or column), `true`, `true`.
 3. **Streams.** Paste `backend/powersync/sync-rules.yaml` into the PowerSync dashboard (Sync Streams editor), validate, then deploy.
 
 ## Stream proof checklist (after the hosted setup)
@@ -269,12 +272,20 @@ Useful queries in the Sync Test SQL console: `select * from visits;`, `select * 
 
 ### What to do if it fails
 
-If an excluded column, another user's row or another agency's row arrives, **stop**, then contain it in this order:
+**Only after the hosted setup, and only if the Sync Test shows a leak:** an excluded column, another user's row or another agency's row. (Before the push, these tables do not exist on hosted and the statements below fail harmlessly.) Then **stop** and contain it in this order:
 
-1. **Stop the feed** (the owner, in the SQL editor): `revoke select on public.visits, public.carer_client_details from powersync_role;`. PowerSync can no longer read the tables. Rolling back the streams alone does **not** stop the feed: the publication and the grants would still let PowerSync receive every agency's visits and client copies.
-2. **Stop the phones:** paste the previous `sync-rules.yaml` (without `my_visits` and `my_visit_clients`) into the dashboard and deploy it.
-3. **Make it permanent:** a new migration removes the two tables from the publication (and updates S04 and B01), with the planner.
-4. Tell the planner. The data PowerSync already copied is fake; if it must be cleared from PowerSync's storage, ask PowerSync how.
+1. **Stop the feed at the source, at once** (the owner, in the SQL editor):
+
+   ```sql
+   alter publication powersync drop table public.visits, public.carer_client_details;
+   revoke select on public.visits, public.carer_client_details from powersync_role;
+   ```
+
+   Revoking alone is **not** enough: an established replication feed keeps carrying changes of every table in the publication. Removing the tables from the publication is what stops it. Verify with the publication query in [sync-probe.md](sync-probe.md): `powersync` must show only `memberships` and `sync_probe`. This is an emergency step: hosted now differs from the migrations until step 4.
+2. **If everything must stop at once,** also stop the PowerSync instance in its dashboard.
+3. **Stop the phones:** paste the previous `sync-rules.yaml` (without `my_visits` and `my_visit_clients`) into the dashboard and deploy it.
+4. **Make it permanent:** a new migration, with the planner, that removes the two tables from the publication and applies cleanly whether or not step 1 already ran; it updates S04 and B01.
+5. **What none of this proves:** that copies PowerSync already received were cleared. The data is fake; if it must be cleared from PowerSync's storage, ask PowerSync how.
 
 ### Expected answers recorded
 
