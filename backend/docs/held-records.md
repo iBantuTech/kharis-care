@@ -26,7 +26,7 @@ Three places take part:
 | `target_table` | Which kind of record it is: `sync_probe` or `visit_events`. |
 | `record_id` | The record's own id, made on the phone. |
 | `payload` | The record exactly as the phone sent it (a JSON object, at most 4,096 bytes). One exception: a visit event with no known visit is kept without its location (below). Emptied only by erasure. |
-| `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event: the visit's client, whenever the visit is known. |
+| `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event: the visit's client, whenever the visit is known. **Signed-in users cannot read this column** (migration 27): an author could otherwise learn the client of a colleague's visit. |
 | `reason_code` | Why it was held (below). |
 | `status` | `held`, `accepted` or `dismissed`. Starts as `held`. |
 | `received_at` | When the server first received it. |
@@ -112,7 +112,7 @@ Built in migration 27. The same four results, the same errors with the same mess
 
 | Extra reason code | When |
 |---|---|
-| `visit_not_assigned` | The visit is not the author's, or was not found. One code for both, so nobody can test which visit ids exist. |
+| `visit_not_assigned` | The visit is not the author's, or was not found. One code for both, so the answer does not say whether the visit exists. |
 | `already_recorded` | The visit already has a check-in (or check-out). |
 
 What differs from the probe's door:
@@ -144,6 +144,7 @@ Accept and dismiss follow the usual fencing pattern (see [schema-map.md](schema-
 
 - An active member sees their own held records and those of **everyone beneath them** in the staff tree (`private.my_team_ids()`). Visibility follows the tree as it is now.
 - Peers, people lower down, other branches, other agencies, deactivated members, platform staff and `anon` see nothing.
+- They read every column except `client_id` (see the table above). A query with `select *` is therefore refused: name the columns.
 - A deactivated author sees nothing from the server. Their phone keeps its own copy (Part B).
 - The service role and the SQL editor can read everything.
 - Nobody writes to the table through the API, the service role included.
@@ -159,8 +160,13 @@ An unknown record, another agency's record and one outside your branch all get t
 
 Files the record as a real one, **as the original author**, with the original id, content and phone time. The time the server first received it is kept too (`created_at` for a note, `received_at` for a visit event). The held row stays and becomes `accepted`.
 
-**A visit event** is filed in `visit_events` with `late_entry` true. The visit need not be the author's (someone above them has decided, for example after they covered it), and it may be cancelled. It refuses, and changes nothing, when:
+**A visit event** is filed in `visit_events` with `late_entry` true. The visit need not be the author's (they may have covered it), and it may be cancelled.
 
+**When the visit is not the author's own,** the person accepting must also be the client's responsible person, or above them (decided by the owner on 2026-12-18). It is the same branch rule as for `cancel_visit`: an accepted event fills the visit's one place and stops it from being cancelled, so the author's side alone cannot decide that for another branch. Somebody above both always exists: at the latest, the owner. Dismissing needs only someone above the author.
+
+It refuses, and changes nothing, when:
+
+- "This visit belongs to another branch; someone above both must accept it".
 - "This visit already has a record of this kind; dismiss this one".
 - "This record cannot be accepted as it is; dismiss it": the visit does not exist in this agency, the content breaks a rule, or its id is already used.
 - "This record's content was erased; it can only be dismissed".
@@ -261,6 +267,6 @@ The full checklist is in [sync-probe.md](sync-probe.md). For held records, that 
 - `held_records_test.sql` (87): protection, row checks, the upload door, the limits, and who sees what.
 - `held_record_decisions_test.sql` (74): accept, dismiss, decided once, who can decide, the fence (its exception, and the shelf), and erasure.
 - `held_records_isolation_test.sql` (3): the three functions refuse to run outside READ COMMITTED.
-- `visit_event_upload_test.sql` (97) and `visit_events_isolation_test.sql` (1): the same for visit events.
+- `visit_event_upload_test.sql` (105) and `visit_events_isolation_test.sql` (1): the same for visit events.
 - `visit_event_rules_test.sql` (30): held visit events and erasure, among others.
 - `carer_attack_test.sql` (F01, F24 to F27) and `sync_guard_test.sql` (S07) guard the table and its functions.

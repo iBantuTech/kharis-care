@@ -203,11 +203,16 @@ set constraints all deferred;
 select ok((select c.relrowsecurity from pg_class c where c.oid = 'public.held_records'::regclass),
   'P01 row-level security is on');
 select is(
-  (select coalesce(string_agg(p, ',' order by p), '')
+  (select 'whole table: ' || coalesce(string_agg(p, ',' order by p), 'nothing')
      from unnest(array['select', 'insert', 'update', 'delete', 'truncate']) p
-    where has_table_privilege('authenticated', 'public.held_records', p)),
-  'select',
-  'P02 signed-in users may only select');
+    where has_table_privilege('authenticated', 'public.held_records', p))
+  || '; not readable: '
+  || (select coalesce(string_agg(a.attname::text, ',' order by a.attname::text), 'nothing')
+        from pg_attribute a
+       where a.attrelid = 'public.held_records'::regclass and a.attnum > 0 and not a.attisdropped
+         and not has_column_privilege('authenticated', a.attrelid, a.attnum, 'select')),
+  'whole table: nothing; not readable: client_id',
+  'P02 signed-in users may only select, and every column but client_id');
 select ok(not has_any_column_privilege('authenticated', 'public.held_records', 'insert')
       and not has_any_column_privilege('authenticated', 'public.held_records', 'update'),
   'P03 signed-in users hold no column insert or update right');

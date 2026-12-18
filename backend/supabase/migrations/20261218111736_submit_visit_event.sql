@@ -20,13 +20,17 @@
 -- one more branch. dismiss_held_record needs no change: it never looks at the
 -- kind of record.
 --
+-- Nobody may call the door yet: migration 28 opens it, after cancel_visit and
+-- erase_client respect visit events. So a push that stops between the two
+-- files never leaves events without their rules.
+--
 -- The Supabase CLI does not wrap a migration in a transaction, so this file
 -- opens and commits its own: it applies all-or-nothing.
 begin;
 
 -- 1. The shelf takes visit events, with two new reasons:
 --    visit_not_assigned: the visit is not the author's, or was not found. One
---      code for both, so nobody can test which visit ids exist.
+--      code for both, so the answer does not say whether the visit exists.
 --    already_recorded: the visit already has an event of this kind.
 alter table public.held_records
   drop constraint held_records_target_table_check,
@@ -37,6 +41,14 @@ alter table public.held_records
     check (reason_code in ('author_not_active', 'access_changed',
                            'agency_contained', 'invalid_record',
                            'visit_not_assigned', 'already_recorded'));
+
+-- The client link is for erasure only. Signed-in users may read every column
+-- but client_id: an author could otherwise learn the client of a colleague's
+-- visit from their own held record. The read policy does not change.
+revoke select on public.held_records from authenticated;
+grant select (id, agency_id, membership_id, target_table, record_id, payload, reason_code,
+              status, received_at, decided_by, decided_at, dismiss_reason, dismiss_note)
+  on public.held_records to authenticated;
 
 -- 2. The content rules of a visit event, in one place for the door and for
 --    accept. The same rules as the table's checks. A missing value that is
@@ -264,13 +276,15 @@ end $$;
 
 revoke all on function public.submit_visit_event(uuid, uuid, uuid, uuid, text, timestamptz,
                                                  numeric, numeric, numeric, boolean)
-  from public, anon;
-grant execute on function public.submit_visit_event(uuid, uuid, uuid, uuid, text, timestamptz,
-                                                    numeric, numeric, numeric, boolean)
-  to authenticated;
+  from public, anon, authenticated;
 
 -- 4. accept_held_record (latest: migration 21): the same checks and the same
 --    probe branch, plus a branch for visit events. Grants are kept.
+--    When the visit is not the author's own, the actor must also be the
+--    client's responsible person or above them, as for cancel_visit: an event
+--    fills the visit's one place and stops it from being cancelled, so the
+--    author's side alone cannot decide that for another branch (the owner,
+--    2026-12-18).
 create or replace function public.accept_held_record(p_held_id uuid)
 returns void language plpgsql security definer set search_path = ''
 as $$
@@ -290,6 +304,8 @@ declare
   v_longitude   numeric;
   v_accuracy_m  numeric;
   v_unavailable boolean;
+  v_visit       public.visits;
+  v_client      public.clients;
 begin
   if v_uid is null then
     raise exception 'You must be signed in to decide a held record';
@@ -380,14 +396,24 @@ begin
     v_longitude   := (v_held.payload->>'longitude')::numeric;
     v_accuracy_m  := (v_held.payload->>'accuracy_m')::numeric;
     v_unavailable := (v_held.payload->>'location_unavailable')::boolean;
-    -- The visit must exist; it need not be assigned to the author (someone
-    -- above them has now decided), and it may be cancelled.
+    -- The visit must exist; it may be cancelled.
+    select * into v_visit from public.visits v
+     where v.id = v_visit_id and v.agency_id = v_held.agency_id;
     if not private.visit_event_is_valid(v_kind, v_occurred_at, v_latitude,
                                         v_longitude, v_accuracy_m, v_unavailable)
-       or not exists (select 1 from public.visits v
-                       where v.id = v_visit_id and v.agency_id = v_held.agency_id)
+       or v_visit.id is null
        or exists (select 1 from public.visit_events e where e.id = v_held.record_id) then
       raise exception 'This record cannot be accepted as it is; dismiss it';
+    end if;
+    -- Someone else's visit (cover): the client's branch must agree too.
+    if v_visit.assigned_member_id <> v_held.membership_id then
+      select * into v_client from public.clients c
+       where c.id = v_visit.client_id and c.agency_id = v_held.agency_id
+       for share;
+      if not exists (select 1 from private.lock_chain(v_client.responsible_member_id) c
+                      where c.membership_id = v_actor.id) then
+        raise exception 'This visit belongs to another branch; someone above both must accept it';
+      end if;
     end if;
 
     -- 6. Mark it accepted, then file it as a late entry: the original author,

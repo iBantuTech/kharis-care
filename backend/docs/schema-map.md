@@ -34,8 +34,8 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261217230103_publish_visits.sql` (M24): adds `visits` (all columns) to the `powersync` publication. No table, column, function or grant changed.
 - `20261217234846_carer_client_details.sql` (M25, added in review): the `carer_client_details` table (the 11 client columns a phone may receive), the copy trigger on `clients`, the backfill, the guard trigger, RLS and grants; an exact copy of `erase_client` (latest: M23) with one step added that deletes the copy; and adds the table to the `powersync` publication. Why: PowerSync's first copy of a table runs `SELECT *` and ignores a publication column list. Rules in [visits.md](visits.md).
 - `20261218110607_visit_events.sql` (M26): the `visit_events` table (check-ins and check-outs), its row checks and index, the append-only guard, the read policy and grants. Rules in [visits.md](visits.md).
-- `20261218111736_submit_visit_event.sql` (M27): `held_records` accepts `visit_events` and two more reason codes; the helper `visit_event_is_valid`; the upload door `submit_visit_event`; and a copy of `accept_held_record` (latest: M21) with a branch for visit events. Grants kept.
-- `20261218113949_visit_event_rules.sql` (M28): exact copies of `cancel_visit` (latest: M23) and `erase_client` (latest: M25), each with one step added: a started visit cannot be cancelled; visit events are deleted before their visits. Grants kept. No table, column or policy changed.
+- `20261218111736_submit_visit_event.sql` (M27): `held_records` accepts `visit_events` and two more reason codes; signed-in users can no longer read `held_records.client_id`; the helper `visit_event_is_valid`; the upload door `submit_visit_event` (not callable until M28); and a copy of `accept_held_record` (latest: M21) with a branch for visit events, its grants kept.
+- `20261218113949_visit_event_rules.sql` (M28): exact copies of `cancel_visit` (latest: M23) and `erase_client` (latest: M25), each with one step added: a started visit cannot be cancelled; visit events are deleted before their visits. Grants kept. Last, it lets signed-in users call `submit_visit_event`, so the door opens only once both rules exist. No table, column or policy changed.
 - `20261218120043_publish_visit_events.sql` (M29): adds `visit_events` (all columns) to the `powersync` publication. No table, column, function or grant changed.
 
 ## 2. Tenancy (who belongs where)
@@ -360,7 +360,7 @@ The golden rule, the results and messages the phone gets, who can decide, the kn
   - `target_table`: which kind of record it is, `sync_probe` or (since M27) `visit_events`.
   - `record_id`: the record's own id, made on the phone.
   - `payload`: the record exactly as sent (a visit event with no known visit is kept without its location). Emptied only by erasure.
-  - `client_id`: the client it is about, so erasure can find it. Always empty for the probe; for a visit event, the visit's client whenever the visit is known.
+  - `client_id`: the client it is about, so erasure can find it. Always empty for the probe; for a visit event, the visit's client whenever the visit is known. Signed-in users cannot read it (M27).
   - `reason_code`: why it was held (`author_not_active`, `access_changed`, `agency_contained`, `invalid_record`, and since M27 `visit_not_assigned`, `already_recorded`).
   - `status`: `held`, `accepted` or `dismissed`.
   - `received_at`: when the server first received it; an accepted record keeps this time.
@@ -389,13 +389,13 @@ The golden rule, the results and messages the phone gets, who can decide, the kn
 ### Protection
 
 - `held_records_read` (policy): an active member sees their own held records and those of everyone beneath them. Peers, people lower down, other agencies, deactivated members, platform staff and `anon` see nothing.
-- Grants: `authenticated` may only select. `anon` has nothing. `service_role` may only select.
+- Grants: `authenticated` may only select, and since M27 every column but `client_id`. `anon` has nothing. `service_role` may only select.
 - Never in the `powersync` publication. Guarded by `sync_guard_test.sql` (S07).
 
 ### Functions
 
 - `public.submit_probe_note(id, agency, member, note, corrects, device time)` (M20): the upload door for `sync_probe`. Returns `stored`, `duplicate`, `held` or `already_held`, with the reason code. Raises an error only when the record can be neither filed nor held (tampering, no membership, no id, too large, 100 already held). Records `held_record.created`.
-- `public.accept_held_record(held record)` (M21): an active person strictly above the author files the record as the original author, with its original id and times. Refuses one that breaks a rule, was erased, or corrects a note not filed yet. Since M27 it also files visit events, marked `late_entry`; it refuses one whose visit does not exist or already has an event of that kind. Records `held_record.accepted`.
+- `public.accept_held_record(held record)` (M21): an active person strictly above the author files the record as the original author, with its original id and times. Refuses one that breaks a rule, was erased, or corrects a note not filed yet. Since M27 it also files visit events, marked `late_entry`; it refuses one whose visit does not exist or already has an event of that kind, and, when the visit is not the author's own, anyone who is not also the client's responsible person or above them. Records `held_record.accepted`.
 - `public.submit_visit_event(...)` (M27): the upload door for `visit_events`, see section 10.
 - `public.dismiss_held_record(held record, reason, note)` (M21): same authority; keeps the row with who, when and why. Records `held_record.dismissed`.
 - Unknown records, other agencies' records and those outside the caller's branch all get "You cannot decide this record".
@@ -497,7 +497,7 @@ Rules, who can do what, what a phone receives, the window, the pre-real-data che
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-1,257 tests in 33 files (Task 16b).
+1,265 tests in 33 files (Task 16b).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -633,14 +633,14 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - G01–G08 the guard on every path, and exactly what the erase marker opens.
   - R01–R14 who sees what, a deactivated and reactivated author included.
   - W01–W05 no direct insert, update or delete through the API.
-- `visit_event_upload_test.sql` (97): Agency A (owner, manager, three coordinators and four carers, two of them deactivated; visits for each), Agency B, a contained Agency C and a platform staff user.
+- `visit_event_upload_test.sql` (105): Agency A (owner, manager, three coordinators and four carers, two of them deactivated; visits for each), Agency B, a contained Agency C and a platform staff user.
   - P01–P04 protection and grants.
   - S01–S12 what is stored, a cancelled visit's event included, with no audit event.
   - D01–D05 the same event sent twice.
   - H01–H25 every reason code, what the shelf keeps, the client link, and the location left out when the visit is not known.
   - T01–T13 every error stores and holds nothing; the limit of 100.
   - A01–A18 accept: the original author, id and times, marked late; every refusal changes nothing.
-  - X01–X06 dismiss. W01–W10 who may decide. V01–V04 who sees an accepted event.
+  - X01–X06 dismiss. W01–W10 who may decide. B01–B06 a visit of another branch: someone above both accepts. R01, R02 the client link is hidden, the content is not. V01–V04 who sees an accepted event.
 - `visit_events_isolation_test.sql` (1): `submit_visit_event` refuses REPEATABLE READ with the generic message.
 - `visit_event_rules_test.sql` (30): one agency, a client that stays and a client that is erased, whose events carry one unusual latitude so any trace can be counted.
   - C01–C10 a started visit cannot be cancelled; one whose event is only held can.

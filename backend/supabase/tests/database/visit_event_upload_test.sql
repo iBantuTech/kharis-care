@@ -5,7 +5,7 @@
 -- Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(97);
+select plan(105);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -152,10 +152,11 @@ $$;
 -- Agency A: owner a > manager m > coordinators k, k2 and kx.
 --   k manages carers c1, c2 and cd; k2 manages carer c3.
 --   kx (coordinator) and cd (carer) are deactivated by the manager.
---   Clients clA and clA2 (responsible k).
+--   Clients clA and clA2 (responsible k) and clA3 (responsible k2).
 --   Visits to clA: c1v1 to c1v6 and c1vx (cancelled) for c1; c3v1 for c3;
 --   cdv1, cdv2, cdv3 and cdvx (cancelled) for cd; kv1 for coordinator k.
 --   Visits to clA2: c2v1 and c2v2 for c2.
+--   Visits to clA3: c3w1 and c3w2 for c3; c1w1 for c1.
 -- Agency B: owner bo > coordinator bk > carer bc. Client clB, visit bv1 (bc).
 -- Agency C: owner co > carer cc. Client clC, visit cv1 (cc). Then contained.
 -- ps is platform staff (no membership).
@@ -202,6 +203,7 @@ insert into public.clients
 values
   (pg_temp.u('clA'),  pg_temp.u('agencyA'), 'Upload Testclient A',  '1940-01-01', '1 Fake Street', 'Faketown', 'ZZ1 1ZZ', pg_temp.mid('k')),
   (pg_temp.u('clA2'), pg_temp.u('agencyA'), 'Upload Testclient A2', '1941-02-02', '2 Fake Street', 'Faketown', 'ZZ1 1ZZ', pg_temp.mid('k')),
+  (pg_temp.u('clA3'), pg_temp.u('agencyA'), 'Upload Testclient A3', '1944-05-05', '5 Fake Street', 'Faketown', 'ZZ1 1ZZ', pg_temp.mid('k2')),
   (pg_temp.u('clB'),  pg_temp.u('agencyB'), 'Upload Testclient B',  '1942-03-03', '3 Fake Street', 'Faketown', 'ZZ2 2ZZ', pg_temp.mid('bk')),
   (pg_temp.u('clC'),  pg_temp.u('agencyC'), 'Upload Testclient C',  '1943-04-04', '4 Fake Street', 'Faketown', 'ZZ3 3ZZ', pg_temp.mid('co'));
 
@@ -219,6 +221,7 @@ select pg_temp.u(t.vis), c.agency_id, c.id, pg_temp.mid(t.who),
     ('c1vx', 'clA', 'c1', true),
     ('c2v1', 'clA2', 'c2', false), ('c2v2', 'clA2', 'c2', false),
     ('c3v1', 'clA', 'c3', false),
+    ('c3w1', 'clA3', 'c3', false), ('c3w2', 'clA3', 'c3', false), ('c1w1', 'clA3', 'c1', false),
     ('cdv1', 'clA', 'cd', false), ('cdv2', 'clA', 'cd', false), ('cdv3', 'clA', 'cd', false),
     ('cdvx', 'clA', 'cd', true),
     ('kv1', 'clA', 'k', false),
@@ -601,6 +604,49 @@ select is(
   'W08 after every refusal the event is still held and not filed');
 select is(pg_temp.acc('a', 'w1'), 'ok:1', 'W09 the owner can decide for anyone below them');
 select is(pg_temp.acc('m', 'w2'), 'ok:1', 'W10 so can the manager');
+
+-- ===== B01-B06: a visit of another branch =====
+-- c1 (branch of k) covers two visits of c3, whose client belongs to k2. A
+-- third event is for c1's own visit to that client.
+do $$
+declare r text;
+begin
+  r := pg_temp.sub('c1', 'b1', 'c3w1');
+  if r <> 'ok:held/visit_not_assigned' then raise exception 'fixture b1: %', r; end if;
+  r := pg_temp.sub('c1', 'b2', 'c3w2');
+  if r <> 'ok:held/visit_not_assigned' then raise exception 'fixture b2: %', r; end if;
+  perform pg_temp.shelve('c1', 'b3', 'c1w1', 'clA3');
+end $$;
+
+select is(pg_temp.acc('k', 'b1'),
+  'error:This visit belongs to another branch; someone above both must accept it',
+  'B01 the author''s coordinator alone cannot accept it');
+select is(
+  (select h.status from public.held_records h where h.id = pg_temp.hid('b1'))
+  || ', ' || pg_temp.filed('b1') || ' filed',
+  'held, 0 filed',
+  'B02 it is still held and nothing is filed');
+select is(pg_temp.both('k2', 'b1'),
+  'error:You cannot decide this record | error:You cannot decide this record',
+  'B03 the client''s coordinator, who is not above the author, cannot decide it either');
+select is(pg_temp.acc('m', 'b1'), 'ok:1',
+  'B04 the manager above both accepts it');
+select is(pg_temp.dis('k', 'b2'), 'ok:1',
+  'B05 the author''s coordinator can still dismiss one');
+select is(pg_temp.acc('k', 'b3'), 'ok:1',
+  'B06 an event for the author''s own visit needs only someone above the author');
+
+-- ===== R01-R02: the client link of a held record =====
+select is(
+  pg_temp.q_as('authenticated', pg_temp.u('c1'), 'select client_id::text from public.held_records limit 1')
+  || ' | '
+  || pg_temp.q_as('authenticated', pg_temp.u('k'), 'select client_id::text from public.held_records limit 1'),
+  'error:permission denied for table held_records | error:permission denied for table held_records',
+  'R01 nobody signed in can read which client it is linked to');
+select is(pg_temp.q_as('authenticated', pg_temp.u('k'),
+    format('select payload->>''visit_id'' from public.held_records where record_id = %L', pg_temp.u('b2'))),
+  'ok:' || pg_temp.u('c3w2'),
+  'R02 a coordinator still reads what was sent');
 
 -- ===== V01-V04: who sees an accepted event =====
 select is(pg_temp.q_as('authenticated', pg_temp.u('c1'),

@@ -20,7 +20,7 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 - **Request references.** The `request_ref` of `client.erased` and `client.operator_discharged` is a reference code such as `ERASE-2027-001` or `DISCH-2027-001`, never a name. See [clients.md](clients.md).
 - **Staff profiles.** Staff profile events never hold the phone number or the hours, only which columns changed and whether it was a self-change or a clear. See [staff-profiles.md](staff-profiles.md).
 - **Held records.** Held record events never hold the note itself or the words written when dismissing it. The actor of `held_record.created` is the author, even when they are deactivated. For a probe note, `held_record.accepted` is also the late-entry marker; a visit event has its own `late_entry` column. See [held-records.md](held-records.md).
-- **Visits.** Visit events hold ids and the reason code only: never times, names or addresses. They stay when a client is erased. A check-in or check-out writes **no** audit event: `visit_events` is itself a permanent record with an author and times. Holding one, and deciding it, is audited like any held record. See [visits.md](visits.md).
+- **Visits.** The audit entries `visit.added` and `visit.cancelled` hold ids and the reason code only: never times, names or addresses. They stay when a client is erased. A check-in or check-out writes **no** audit event: it is a row in `visit_events`, which has an author and times, cannot be changed, and is deleted only when its client is erased. Holding one, and deciding it, is audited like any held record. See [visits.md](visits.md).
 
 ## Who can see what
 

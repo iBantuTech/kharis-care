@@ -45,7 +45,7 @@ Every move between the three is allowed, including `discharged` back to `active`
 ## Who can see clients
 
 - An active coordinator, manager or admin of the agency sees ALL of the agency's clients (agency-wide, not only their branch), for the same reason as the staff directory: cover and "nobody forgotten" need the whole agency.
-- Carers have **no API read** of clients (decided in Task 16). A carer's phone receives, through the sync stream only, the 11 approved columns of the clients they have a non-cancelled visit with, from the narrow copy `carer_client_details` (migration 25), never from `clients`: never `status`, `responsible_member_id`, `created_at` or `updated_at`. `clients` itself is never published, because PowerSync's first copy of a table reads every column. See [visits.md](visits.md).
+- Carers have **no API read** of clients (decided in Task 16). A carer's phone receives, through the sync stream only, the 11 approved columns of the clients they have any visit with, cancelled ones included (since Task 16b), from the narrow copy `carer_client_details` (migration 25), never from `clients`: never `status`, `responsible_member_id`, `created_at` or `updated_at`. `clients` itself is never published, because PowerSync's first copy of a table reads every column. See [visits.md](visits.md).
 - Deactivated members, other agencies, platform staff and `anon` see nothing.
 
 ## Who can change clients
@@ -108,7 +108,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 - The function takes the agency lock, re-reads the client, deletes everything that points at it (held records are emptied), then the client, and writes `client.erased` (source `operator`, no actor, `details = {"request_ref": ...}`).
 - Held records can point at a client: held visit events do, whenever their visit is known (migration 27). They are **emptied, not deleted** (migration 21): the content, the client link and the dismiss note go; the row stays with its ids, codes and decision. See [held-records.md](held-records.md).
 - **Visit events** (migration 28), the check-ins and check-outs with their locations, are deleted first, then their visits. Nothing else can ever delete a visit event.
-- **A phone that sends after the erasure:** the event is held without its location, because there is no client left to link it to. It can only be dismissed. See [visits.md](visits.md).
+- **A phone that sends after the erasure:** a new event is held without its location, because there is no client left to link it to. It can only be dismissed. One that was already held is recognised, and nothing new is kept. See [visits.md](visits.md).
 - **Visits** (migration 23) are deleted with the client, cancelled ones included. Their `visit.*` events stay (ids and codes only).
 - **The carer's copy** in `carer_client_details` (migration 25) is deleted with the client.
 - **Every later task that adds a table with a `client_id` must add it to `erase_client`**, at the `-- ERASE: add every table with a client_id here` marker, children before parents.

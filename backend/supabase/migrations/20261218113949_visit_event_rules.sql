@@ -9,6 +9,7 @@
 --   private.erase_client (latest: migration 25): deletes the events of the
 --     client's visits before the visits. Held events are already emptied by
 --     the step from migration 21, because the door fills their client_id.
+-- Last, with both rules in place, signed-in users may call submit_visit_event.
 --
 -- The Supabase CLI does not wrap a migration in a transaction, so this file
 -- opens and commits its own: it applies all-or-nothing.
@@ -164,5 +165,10 @@ begin
   perform private.record_audit(v_agency, 'operator', null, 'client.erased', 'client', v_client.id,
     jsonb_build_object('request_ref', p_request_ref));
 end $$;
+
+-- 3. Open the upload door (migration 27), now that both rules above exist.
+grant execute on function public.submit_visit_event(uuid, uuid, uuid, uuid, text, timestamptz,
+                                                    numeric, numeric, numeric, boolean)
+  to authenticated;
 
 commit;

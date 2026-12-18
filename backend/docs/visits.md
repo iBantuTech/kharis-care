@@ -101,7 +101,7 @@ The only way a phone can send an event. Signed-in users only. It answers like `s
 | `already_recorded` | The visit already has an event of this kind. | This visit already has a check-in (or check-out). Your manager will decide. |
 | `invalid_record` | A missing visit id, unknown kind, bad time, bad location, or an id used by someone else's event. A bug in our app. | Something in this record was not right. Your manager will decide. |
 
-- **One code for "not yours" and "not found",** another agency's visit included, so nobody can test which visit ids exist.
+- **One code for "not yours" and "not found",** another agency's visit included, so the answer does not say whether a visit exists. Another agency's visit can never be told from an unknown one. One small gap remains inside an agency: see "Known gaps".
 - **An event with no known visit is held without its location** (decided by the user on 2026-12-18). There is no client to link it to, so an erasure could never find it, and it may be an erased client's home. Who, when and which visit are kept, with `location_removed: true`. It can only be dismissed.
 
 ### The order of the checks
@@ -119,7 +119,7 @@ The errors, the size limit (4,096 bytes) and the limit of 100 held records per a
 
 ## The author and the visit can differ
 
-An accepted event stays the **author's**, even when the visit is a colleague's (they covered it). The author's phone then receives the event **without the visit**; the colleague's phone receives the visit without the event. The screens must cope with both. Coordinators see everything.
+An accepted event stays the **author's**, even when the visit is a colleague's (they covered it). Accepting one for a colleague's visit also needs the client's branch: the person must be above the author **and** be the client's responsible person or above them (decided by the user on 2026-12-18). Otherwise one branch could fill another branch's visit and stop it from being cancelled. Details in [held-records.md](held-records.md). The author's phone then receives the event **without the visit**; the colleague's phone receives the visit without the event. The screens must cope with both. Coordinators see everything.
 
 ## Rules for the plan
 
@@ -277,7 +277,7 @@ Whether any of this may be held on a phone is for the data-protection adviser, n
 
 `private.erase_client` deletes, in this order: the events of the client's visits (migration 28), the visits, cancelled ones included (migration 23), the client's copy in `carer_client_details` (migration 25), and then the client. Held events of that client are emptied, not deleted (see [held-records.md](held-records.md)). The `visit.added` and `visit.cancelled` audit events stay: they hold ids and codes only, like `client.erased`. See [clients.md](clients.md).
 
-**A phone that sends after the erasure:** the visit no longer exists, so the event is held as `visit_not_assigned`, without its location.
+**A phone that sends after the erasure:** the visit no longer exists. A new, valid event from an active author is held as `visit_not_assigned`; from a deactivated author as `author_not_active`. Either way it is held without its location. An event that was **already held** before the erasure and is sent again gets `already_held` with its old reason, and nothing new is kept.
 
 ## Audit events
 
@@ -369,7 +369,17 @@ commit;
 ### Before the check
 
 1. As Owner A, reactivate Carer 2 A (deactivated at the end of the Task 16 proof).
-2. Make sure Carer A and Carer 2 A each have at least one visit that is **not cancelled and has no event**, and Carer A a second one. If not, use `add_visit` as Owner A.
+2. As Owner A, add a second fake client. It prints the new client id:
+
+   ```sql
+   select public.add_client('Test Client A2', null, '1940-01-01', '2 Fake Street', null,
+            'Faketown', 'ZZ1 1ZZ', null, null,
+            (select m.id from public.memberships m where m.user_id = (select auth.uid())));
+   ```
+
+   Then make sure of these visits, all **not cancelled and with no event** (use `add_visit` as Owner A):
+   - Carer A: one with Test Client A1, and **exactly one** with Test Client A2.
+   - Carer 2 A: one with Test Client A1.
 3. List what is really there. **These numbers are the expected answers;** do not trust old notes:
 
    ```sql
@@ -403,12 +413,14 @@ PowerSync leaves out empty fields, so an uncancelled visit shows no `cancelled_a
 
 ### Live changes (stay connected; do not reconnect)
 
-1. **Own event arrives.** Connected as Carer A, send a check-in as Carer A on a visit of theirs: it appears in `visit_events` with the 12 columns (`late_entry` 0, `location_unavailable` 0).
-2. **A colleague's event never arrives.** Still connected as Carer A, send a check-in as Carer 2 A on their own visit: nothing changes on Carer A's copy, also after a minute. Then connect as Carer 2 A: their event is there, and Carer A's is not.
-3. **A cancelled visit stays.** As Owner A, `cancel_visit` a visit of Carer A that has no event: it stays on Carer A's copy, now with `cancelled_at`, and its client stays too.
+Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
+
+1. **Own event arrives.** Connected as Carer A, send a check-in as Carer A on their visit with Test Client A1: it appears in `visit_events` with the 12 columns (`late_entry` 0, `location_unavailable` 0).
+2. **A colleague's event never arrives.** Still connected as Carer A, send a check-in as Carer 2 A on their own visit: nothing changes on Carer A's copy, also after a minute.
+3. **A cancelled visit stays, and so does its client.** As Owner A, `cancel_visit` Carer A's only visit with Test Client A2: the visit stays on Carer A's copy, now with `cancelled_at`, and Test Client A2 stays too. No other visit keeps that client there, so this proves the rule.
 4. **A started visit cannot be cancelled.** As Owner A, try to cancel the visit from step 1: "This visit has already started", and nothing changes.
 5. **A held event does not arrive.** Send a second check-in as Carer A for the visit from step 1: nothing arrives. `select status, reason_code from public.held_records where target_table = 'visit_events';` in the SQL editor shows it as `held`, `already_recorded`.
-6. **Deactivation empties the copy.** Connected as Carer 2 A, deactivate them as Owner A: visits, events and clients are all gone (0 buckets). Steps 1 and 2 made sure there was something to lose.
+6. **The colleague's own copy, and deactivation empties it.** Connect as Carer 2 A: their event from step 2 is there, and Carer A's is not. Stay connected and deactivate them as Owner A: visits, events and clients are all gone (0 buckets). Step 2 made sure there was an event to lose.
 7. **Switch Development tokens OFF** and check that the page shows them off.
 
 ### What to do if it fails
@@ -444,6 +456,7 @@ PowerSync leaves out empty fields, so an uncancelled visit shows no `cancelled_a
 
 ## Known gaps
 
+- **A held event shows whether its location was removed.** Someone who already knows the id of a colleague's visit, in their own agency, could tell from their own held record that the visit exists. Ids are random, and the record no longer shows the client. The content stays readable because managers need it to decide.
 - **A check-in made by mistake cannot be undone,** and its visit can no longer be cancelled. Corrections come in Phase 2; they need a design, because a visit takes only one check-in and one check-out today.
 - **Races are not tested.** Two connections at once are needed. The two-connection script must cover: a check-in against `cancel_visit`, against `erase_client` and against `accept_held_record`; a carer deactivated or promoted while sending; `add_visit` and `cancel_visit` against each other.
 - **Flags for Phase 2 (nothing shows these yet):** a check-out without a check-in, an event on a cancelled visit, a late entry, and a phone clock far from `received_at`.
@@ -465,7 +478,7 @@ PowerSync leaves out empty fields, so an uncancelled visit shows no `cancelled_a
 - `visits_isolation_test.sql` (2): both functions refuse to run outside READ COMMITTED.
 - `carer_client_details_test.sql` (24): the copy's protection, that it follows its client on every path, the guard, no API read for anyone, erasure, and the keys.
 - `visit_events_test.sql` (52): the events table's protection, links and checks, the append-only guard, and who sees what.
-- `visit_event_upload_test.sql` (97): the upload door, every reason code and error, accept, dismiss, and who may decide.
+- `visit_event_upload_test.sql` (105): the upload door, every reason code and error, accept, dismiss, who may decide, a visit of another branch, and the hidden client link.
 - `visit_events_isolation_test.sql` (1): the door refuses to run outside READ COMMITTED.
 - `visit_event_rules_test.sql` (30): a started visit cannot be cancelled, erasure with events, and a phone that sends afterwards.
 - `sync_guard_test.sql` S04, S07 to S11 and `sync_probe_test.sql` B01: the publication's exact tables, `clients` never published, the copy's 11 columns, and the exact columns of `visit_events` and `visits`.
