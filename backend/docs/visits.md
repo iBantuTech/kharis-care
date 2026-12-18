@@ -241,7 +241,7 @@ The phone reads from PowerSync, not the API, so the filter lives in the `powersy
 
 **Cancelling a visit no longer removes the client from the phone** (decided by the user on 2026-12-18, so a carer can see whose visit was cancelled). Until the server-side window exists, a client stays on the phone as long as the carer has any visit with them, past or cancelled. Acceptable only with fake data.
 
-**On the phone the types change** (expected; confirm in the proof): ids, times, `latitude`, `longitude` and `accuracy_m` arrive as text, `location_unavailable` and `late_entry` as 0 or 1.
+**On the phone the types change** (confirmed in the proof, Run 2): ids, times, `latitude`, `longitude` and `accuracy_m` arrive as text, `location_unavailable` and `late_entry` as 0 or 1.
 
 **Who receives what**
 
@@ -408,7 +408,7 @@ PowerSync leaves out empty fields, so an uncancelled visit shows no `cancelled_a
 
 - Its SQL box runs only the **first** statement: one query per run.
 - Read current rows with `select * from visits;` (or `visit_events`, `carer_client_details`). If a table is missing from the list, use `select type, id, data from ps_untyped;`.
-- **Never count rows in `ps_oplog`:** it holds one record per bucket, so a row in two buckets shows twice.
+- **Never count rows in `ps_oplog`:** it holds one record per bucket, so a row in two buckets shows twice. One exception: `visit_events` comes only through `my_visit_events`, so each event is there once. In Run 2 the events showed neither in the list nor in `ps_untyped`, and this worked: `select row_id, data from ps_oplog where row_type = 'visit_events';`.
 - Tables that arrive later can lag: wait a moment and run the query again.
 
 ### Live changes (stay connected; do not reconnect)
@@ -442,7 +442,15 @@ Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
 
 ### Expected answers recorded
 
-**Run 2 (Task 16b, visit events and cancelled visits): not done yet.** Record the date, the migrations, the streams version and each answer here.
+**Run 2: 18 December 2026 (UTC), hosted `kharis-care-dev` (migrations 1 to 29), streams version 6 (Task 16b: visit events and cancelled visits). Result: PASS.**
+
+- Hosted setup: push of migrations 26 to 29 clean; `powersync_role` check `false`, `false`, `true`, `true`, `true`; publication = carer_client_details, memberships, sync_probe, visit_events, visits; existing notes still sync (a note reached Saved).
+- First check: Carer A 4 visits (1 cancelled) and 2 clients; Carer 2 A 2 visits (1 cancelled) and 1 client; Carer B 1 visit and 1 client, Agency B only. Visits with 7 columns, clients with 11. No events yet, and no memberships, clients or held_records table.
+- Live, without reconnecting: Carer A's own check-in arrived with exactly the 12 columns (1); Carer 2 A's did not reach Carer A (2); a cancelled visit stayed with `cancelled_at`, and so did its client, who had no other visit (3); the started visit could not be cancelled (4); a second check-in was held as `already_recorded` and did not arrive (5).
+- Carer 2 A: their own event only, 3 buckets; after the deactivation 0 buckets (6). Repeated once, because the first time they were already deactivated before their copy was looked at.
+- Development tokens ON for the run and OFF afterwards.
+- Types as expected: ids, times, location and accuracy as text, the two yes/no fields as 0.
+- Left on hosted (fake): Test Client A2, 7 visits (3 cancelled), 2 visit events, 1 held visit event, Carer 2 A deactivated.
 
 **Run 1: 18 December 2026, hosted `kharis-care-dev` (migrations 1 to 25), streams version 5 (Task 16: cancelled visits were not sent then). Result: PASS.**
 
