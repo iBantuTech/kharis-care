@@ -289,7 +289,15 @@ Useful queries in the Sync Test SQL console: `select * from visits;`, `select * 
 
 ### Expected answers recorded
 
-Fill in after the run: date, result for each row of the table above, and the live changes.
+**Run 1: 18 December 2026, hosted `kharis-care-dev` (migrations 1 to 25), streams version 5. Result: PASS.**
+
+- Hosted setup: push of migrations 22 to 25 clean; `powersync_role` check `false`, `true`, `true`; publication = carer_client_details, memberships, sync_probe, visits; existing notes still sync (S9 note reached Saved).
+- Carer A: exactly 2 visits, 6 columns; 1 client. The client columns end at `longitude`; empty fields (`preferred_name`, `address_line2`) are left out by PowerSync. No `status`, `responsible_member_id`, `created_at`, `updated_at`, no memberships or clients table.
+- Carer 2 A: exactly 1 visit, the same client. A mistyped user id (one character short) received nothing.
+- Carer B: only Agency B's visit and client.
+- Live, without reconnecting: an added visit arrived (1); a cancelled visit left (2); cancelling Carer 2 A's only visit removed the client for them while Carer A kept it (3, seen on a fresh connection); a new visit brought the visit and the client back (4); deactivating Carer 2 A emptied their copy to 0 buckets (5).
+- Development tokens switched ON for the run and OFF afterwards.
+- Tool notes: the Sync Test SQL box runs only the first statement. Views for tables that arrive later may not appear in the list; then read the current rows with `select type, id, data from ps_untyped;` (or `ps_data__<table>` when it exists). `ps_oplog` is PowerSync's per-bucket record, not the current table: a row in two buckets appears twice, so do not count rows there. Live changes 4 and 5 were read from `ps_oplog`; each table was in one bucket, so those results stand.
 
 ## Not built yet
 
