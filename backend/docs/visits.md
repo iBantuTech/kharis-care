@@ -297,7 +297,7 @@ Useful queries in the Sync Test SQL console: `select * from visits;`, `select * 
 - Carer B: only Agency B's visit and client.
 - Live, without reconnecting: an added visit arrived (1); a cancelled visit left (2); cancelling Carer 2 A's only visit removed the client for them while Carer A kept it (3, seen on a fresh connection); a new visit brought the visit and the client back (4); deactivating Carer 2 A emptied their copy to 0 buckets (5).
 - Development tokens switched ON for the run and OFF afterwards.
-- Tool notes: the Sync Test SQL box runs only the first statement; views for newly arrived tables may not appear until refreshed, so read `ps_oplog` instead.
+- Tool notes: the Sync Test SQL box runs only the first statement. Views for tables that arrive later may not appear in the list; then read the current rows with `select type, id, data from ps_untyped;` (or `ps_data__<table>` when it exists). `ps_oplog` is PowerSync's per-bucket record, not the current table: a row in two buckets appears twice, so do not count rows there. Live changes 4 and 5 were read from `ps_oplog`; each table was in one bucket, so those results stand.
 
 ## Not built yet
 
