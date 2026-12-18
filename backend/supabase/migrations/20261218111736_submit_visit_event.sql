@@ -260,11 +260,17 @@ begin
                  || jsonb_build_object('location_removed', true);
   end if;
 
+  -- The author lock rules out a repeat by this author, so a conflict here is
+  -- another member's record that took the same id at the same moment.
   insert into public.held_records
     (agency_id, membership_id, target_table, record_id, payload, client_id, reason_code)
   values
     (v_actor.agency_id, v_actor.id, 'visit_events', p_id, v_payload, v_client_id, v_reason)
+  on conflict on constraint held_records_record_key do nothing
   returning * into v_held;
+  if not found then
+    raise exception 'This record id is already in use';
+  end if;
 
   perform private.record_audit(v_actor.agency_id, 'app', v_actor.id,
     'held_record.created', 'held_record', v_held.id,
