@@ -5,6 +5,8 @@
 --
 -- CHECKLIST: if you add a table to a sync stream (backend/powersync/sync-rules.yaml)
 -- or to the publication, update this test AND backend/docs/sync-probe.md.
+-- What a carer's phone may receive about a client is the narrow table
+-- carer_client_details, guarded by S07 (clients never published), S08 and S09.
 --
 -- NAMED RULE (for the future): government ID, pay, family and audit tables must
 -- NEVER be in any publication. When such a table exists, add it to S07.
@@ -12,7 +14,7 @@
 -- Catalogue checks only; nothing is written. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(7);
+select plan(9);
 
 select ok(exists (select 1 from pg_publication p
                    where p.pubname = 'powersync' and not p.puballtables),
@@ -36,8 +38,8 @@ select is(
   (select coalesce(string_agg(t.schemaname::text || '.' || t.tablename::text, ', '
                               order by t.schemaname::text || '.' || t.tablename::text collate "C"), '')
      from pg_publication_tables t where t.pubname = 'powersync'),
-  'public.memberships, public.sync_probe',
-  'S04 powersync holds exactly memberships and sync_probe (a new table needs the owner''s decision)');
+  'public.carer_client_details, public.memberships, public.sync_probe, public.visits',
+  'S04 powersync holds exactly carer_client_details, memberships, sync_probe and visits (a new table needs the owner''s decision)');
 
 select is(
   (select coalesce(string_agg(t.pubname::text || ': ' || t.schemaname::text || '.' || t.tablename::text, ', '
@@ -59,9 +61,28 @@ select is(
                               order by t.pubname::text collate "C", t.tablename::text collate "C"), '')
      from pg_publication_tables t
     where t.schemaname = 'public'
-      and t.tablename in ('audit_events', 'staff_profiles', 'held_records')),
+      and t.tablename in ('audit_events', 'staff_profiles', 'held_records', 'clients')),
   '',
-  'S07 audit_events, staff_profiles and held_records are in no publication, ever');
+  'S07 audit_events, staff_profiles, held_records and clients are in no publication, ever');
+
+-- What a carer's phone may receive about a client (owner's decision,
+-- 2026-12-18; reviewed again before real data). A change here needs the
+-- owner's decision.
+select is(
+  (select string_agg(a.attname::text, ', ' order by a.attnum)
+     from pg_attribute a
+    where a.attrelid = 'public.carer_client_details'::regclass and a.attnum > 0 and not a.attisdropped),
+  'client_id, agency_id, display_name, preferred_name, date_of_birth, address_line1, '
+  'address_line2, town, postcode, latitude, longitude',
+  'S08 carer_client_details holds exactly the 11 approved columns');
+
+select is(
+  (select array_to_string(t.attnames, ', ')
+     from pg_publication_tables t
+    where t.pubname = 'powersync' and t.schemaname = 'public' and t.tablename = 'carer_client_details'),
+  'client_id, agency_id, display_name, preferred_name, date_of_birth, address_line1, '
+  'address_line2, town, postcode, latitude, longitude',
+  'S09 powersync publishes carer_client_details with exactly those 11 columns');
 
 select * from finish();
 rollback;

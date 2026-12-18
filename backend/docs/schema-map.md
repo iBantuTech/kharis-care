@@ -2,7 +2,7 @@
 
 One line or two per item: what it is, why it exists, and where it was made. The rules themselves live in [staff-hierarchy.md](staff-hierarchy.md); this map points to them instead of repeating them. Update this file at the end of every task.
 
-Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions), **M16** = migration 16 (cleanup: helpers, message, platform-staff guard), **M17** = migration 17 (operator discharge), **M18** = migration 18 (sync probe), **M19** = migration 19 (sync probe writer fence), **M20** = migration 20 (held records), **M21** = migration 21 (held record decisions).
+Key: **M1** = migration 1 (tenancy core), **M2** = migration 2 (staff hierarchy), **M3** = migration 3 (hierarchy follow-ups), **M4** = migration 4 (member changes core), **M5** = migration 5 (deactivate and reactivate), **M6** = migration 6 (locked chain), **M7** = migration 7 (reassign), **M8** = migration 8 (role changes), **M9** = migration 9 (audit events), **M10** = migration 10 (audit wiring), **M11** = migration 11 (clients), **M12** = migration 12 (client functions), **M13** = migration 13 (clients follow their responsible person), **M14** = migration 14 (staff profiles), **M15** = migration 15 (staff profile functions), **M16** = migration 16 (cleanup: helpers, message, platform-staff guard), **M17** = migration 17 (operator discharge), **M18** = migration 18 (sync probe), **M19** = migration 19 (sync probe writer fence), **M20** = migration 20 (held records), **M21** = migration 21 (held record decisions), **M22** = migration 22 (visits), **M23** = migration 23 (visit functions), **M24** = migration 24 (publish visits), **M25** = migration 25 (carer client details).
 
 ## 1. Migrations
 
@@ -29,6 +29,10 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261211134509_sync_probe_writer_fence.sql` (M19): the writer fence on `sync_probe` inserts (added after review). No table, column, policy or grant changed.
 - `20261214215711_held_records.sql` (M20): the `held_records` table (the shelf), its row checks and indexes, the guard trigger, the read policy and grants, and the upload door `submit_probe_note`. No existing function changed. Rules in [held-records.md](held-records.md).
 - `20261215051302_held_record_decisions.sql` (M21): `accept_held_record` and `dismiss_held_record`; and exact copies of `sync_probe_fence_writer` (latest: M19) and `erase_client` (latest: M12), with small additions (the fence: one exception and the held shelf check; `erase_client`: emptying held records). Grants kept. No table, column or policy changed.
+- `20261217223255_visits.sql` (M22): the `visits` table, its row checks and indexes, the guard trigger, the read policy and grants. Rules in [visits.md](visits.md).
+- `20261217224737_visit_functions.sql` (M23): `add_visit` and `cancel_visit`; and an exact copy of `erase_client` (latest: M21) with one step added that deletes the client's visits. Grants kept. No table, column or policy changed.
+- `20261217230103_publish_visits.sql` (M24): adds `visits` (all columns) to the `powersync` publication. No table, column, function or grant changed.
+- `20261217234846_carer_client_details.sql` (M25, added in review): the `carer_client_details` table (the 11 client columns a phone may receive), the copy trigger on `clients`, the backfill, the guard trigger, RLS and grants; an exact copy of `erase_client` (latest: M23) with one step added that deletes the copy; and adds the table to the `powersync` publication. Why: PowerSync's first copy of a table runs `SELECT *` and ignores a publication column list. Rules in [visits.md](visits.md).
 
 ## 2. Tenancy (who belongs where)
 
@@ -228,6 +232,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 
 - `clients_set_updated_at` (M11): stamps `updated_at`, reusing `set_updated_at` (M1).
 - `client_id_immutable()` with trigger `clients_id_immutable` (M11, added after review): a client's id can never be changed, on any path, the service role and the SQL editor included, because the audit history and erasure requests identify the client by it.
+- `copy_carer_client_details()` with trigger `clients_copy_carer_details` (M25): when a client is added or one of the 11 copied columns changes, writes its copy in `carer_client_details`, on every path. Status and responsible-person changes do not fire it.
 - `check_client_responsible()` (M11): the commit-time rule, a client's responsible person is active and not a carer. Holds the member's row `FOR SHARE`.
   - `clients_responsible`: deferred constraint trigger on `clients`, when a client is added or its responsible person or agency changes. Not on detail or status edits.
   - `memberships_client_responsible`: deferred constraint trigger on `memberships`, when a status or role changes. A member deactivated on the operator path (no signed-in user) may keep their clients, so `contain_agency` still works (the user's decision, 2026-12-10); becoming a carer is refused on every path.
@@ -236,6 +241,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 
 - `clients_read` (policy): an active coordinator, manager or admin of the agency sees all of its clients. Carers, deactivated members, other agencies, platform staff and `anon` see nothing.
 - Grants: `authenticated` may only select (column grants). `anon` has nothing. `service_role` keeps select, insert and update but cannot delete or truncate (the user's decision, 2026-12-10), so a client is deleted only through `erase_client`.
+- **Never published** (`sync_guard_test.sql` S07): PowerSync's first copy of a table reads every column. The 11 columns a phone may receive are copied to `carer_client_details` (M25, section 10). Carers still have no API read of `clients`. See [visits.md](visits.md).
 
 ### Helper (schema `private`)
 
@@ -247,7 +253,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 - `public.update_client_details(client, ...)` (M12): the responsible person or anyone above them replaces the nine detail fields. Blank optional fields are saved as empty; a call that changes nothing writes no event. Records `client.updated` with the changed column names.
 - `public.set_client_status(client, status)` (M12): same authority; any move between the three statuses. Records `client.status_changed`.
 - `public.change_client_responsible(client, new person)` (M12): the current and the new responsible person must both be in the caller's branch; the new one active and not a carer. Records `client.responsible_changed`.
-- `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator). Since M21 the client's held records are emptied (content, client and dismiss note), not deleted. Refuses an id that was already erased (added after review), so a reused id cannot be erased by a retry.
+- `private.erase_client(client, request ref)` (M12): the operator's one way to delete a client. Service role only, discharged clients only, with a reference such as `ERASE-2027-001`. Deletes everything that points at the client (later tasks add their tables at its `-- ERASE:` marker), then the client, and records `client.erased` (operator). Since M21 the client's held records are emptied (content, client and dismiss note), not deleted. Since M23 it first deletes the client's visits, cancelled ones included, and since M25 the client's copy in `carer_client_details`. Refuses an id that was already erased (added after review), so a reused id cannot be erased by a retry.
 - `private.discharge_client(client, request ref)` (M17): the operator's discharge for when nobody in the agency can act (for example after containment). Service role only, any agency (the user's decision, 2026-12-11), with a reference such as `DISCH-2027-001`. Takes the agency lock, refuses unknown and already-discharged clients, changes only the status, and records `client.operator_discharged` (operator). Does not trip the responsible-person rule, which fires only when the responsible person or agency changes.
 - Unknown clients, other agencies' clients and clients outside the caller's branch all get "You cannot change this client".
 
@@ -334,7 +340,7 @@ Purpose, the publication rule, the hosted PowerSync setup and how to remove it a
 
 ### Publication
 
-- `powersync` (M18): only `sync_probe` and `memberships`. PowerSync reads every change of every table in it, so adding a table is a decision for the user. `memberships` is there for the sync stream's lookup and is never sent to a phone. Rule in [sync-probe.md](sync-probe.md). Guarded by `sync_guard_test.sql` (Task 11).
+- `powersync` (M18, M24, M25): `carer_client_details` (M25), `memberships`, `sync_probe` and `visits` (M24). `clients` is never in it. PowerSync reads every change of every table in it, so adding a table is a decision for the user. `memberships` is there for the sync stream's lookup and is never sent to a phone. Rule in [sync-probe.md](sync-probe.md). Guarded by `sync_guard_test.sql` (Task 11).
 
 ## 9. Held records (what could not be filed)
 
@@ -388,11 +394,78 @@ The golden rule, the results and messages the phone gets, who can decide, the kn
 - `public.dismiss_held_record(held record, reason, note)` (M21): same authority; keeps the row with who, when and why. Records `held_record.dismissed`.
 - Unknown records, other agencies' records and those outside the caller's branch all get "You cannot decide this record".
 
-## 10. Tests
+## 10. Visits (the plan of a visit)
+
+Rules, who can do what, what a phone receives, the window, the pre-real-data checkpoint and the stream proof are in [visits.md](visits.md).
+
+### Table
+
+- `public.visits` (M22): the PLAN of a visit (which client, who goes, when). What happened (check-in, check-out) will be separate visit events (Task 16b). No status column; ids, times and codes only.
+  - `id`: permanent visit id; visit events will point at it.
+  - `agency_id`: the tenant wall.
+  - `client_id`: who the visit is for.
+  - `assigned_member_id`: who does the visit (any active member in the scheduler's branch, themselves included).
+  - `planned_start`, `planned_end`: when it is planned.
+  - `created_by`, `created_at`: who scheduled it, and when.
+  - `cancelled_at`, `cancelled_by`, `cancel_reason`: empty until cancelled; then when, who and a reason code.
+
+### Row rules
+
+- `visits_agency_id_id_key` (unique `(agency_id, id)`): lets visit events link with `(agency_id, visit_id)`, so they cannot point at another agency's visit.
+- `visits_client_same_agency_fkey`, `visits_assigned_same_agency_fkey`, `visits_created_by_same_agency_fkey`, `visits_cancelled_by_same_agency_fkey`: the client and the three members belong to the same agency (composite foreign keys).
+- `visits_planned_order_check`: the end is after the start.
+- `visits_planned_length_check`: at most 24 hours (the user's decision, 2026-12-18).
+- `visits_cancel_complete_check`: the three cancel fields are all empty or all set.
+- `visits_cancel_reason_check`: `client_cancelled`, `client_unavailable`, `staff_unavailable`, `created_in_error` or `other`.
+
+### Indexes
+
+- `visits_assigned_idx` (agency, assignee): "my visits", the carer's read policy and the sync stream; also serves the assignee foreign key.
+- `visits_client_idx` (agency, client): a client's visits and erasure; also serves the client foreign key.
+- `visits_start_idx` (agency, planned start): the agency's visits by time (dashboard lists, later).
+
+### Trigger
+
+- `visits_guard()` with trigger `visits_guard` (M22): on every path, `postgres` included, the only change allowed is a first cancellation. The plan never changes and a cancelled visit never changes again. Does not block a delete, so `erase_client` can remove a client's visits. Phase 2 relaxes it for rota changes.
+
+### Protection
+
+- `visits_read` (policy): an active coordinator, manager or admin sees all of the agency's visits; any other active member sees only their own (cancelled ones included). Deactivated members, other agencies, platform staff and `anon` see nothing.
+- Grants: `authenticated` may only select (column grants). `anon` has nothing. `service_role` may only select.
+- A deactivated member's visits stay assigned (not cancelled or moved); a coordinator finds them with the query in [visits.md](visits.md).
+
+### Functions
+
+- `public.add_visit(client, assignee, planned start, planned end)` (M23): an active coordinator or above schedules a visit for an active client in their branch, for an active member in their branch (themselves included). At most 24 hours; past times allowed. Returns the new id. Records `visit.added`.
+- `public.cancel_visit(visit, reason)` (M23): the client's responsible person or anyone above them cancels a visit once, with a reason code, whatever the assignee's status. Records `visit.cancelled`.
+- Unknown clients or visits, other agencies' and those outside the caller's branch get the same message ("You cannot schedule visits for this client", "You cannot change this visit").
+- `private.erase_client` (new version in M23): deletes the client's visits before the client.
+
+### Sync
+
+- Published to `powersync` with all columns (M24).
+- Streams in `backend/powersync/sync-rules.yaml`: `my_visits` (own non-cancelled visits, while the membership is active) and `my_visit_clients` (the 11 approved client columns from `carer_client_details`, for the clients of those visits).
+
+### `carer_client_details` (the phone's copy of client details)
+
+- `public.carer_client_details` (M25, added in review): a copy of exactly the 11 client columns a carer's phone may receive, so PowerSync never reads `clients`. Why: PowerSync's first copy of a published table runs `SELECT *` and ignores a publication column list.
+  - `client_id` (primary key): which client the copy belongs to; the stream sends it as `id`.
+  - `agency_id`: the tenant wall.
+  - `display_name`, `preferred_name`, `date_of_birth`: who the carer visits.
+  - `address_line1`, `address_line2`, `town`, `postcode`: where to go.
+  - `latitude`, `longitude`: the geostamp point.
+- `carer_client_details_client_same_agency_fkey`: `(agency_id, client_id)` to `clients (agency_id, id)`, no cascade, so a client cannot be deleted directly while its copy exists.
+- `copy_carer_client_details()` (trigger `clients_copy_carer_details` on `clients`): writes the copy, on every path (section 6).
+- `carer_client_details_guard()` with trigger `carer_client_details_guard`: on every path, `postgres` included, refuses any insert or update that does not come from the copy trigger ("Carer client details are written only by the copy from clients"). A delete is allowed, for erasure.
+- Protection: RLS on with no policy; `anon` and `authenticated` hold no rights at all (nobody reads it through the API); `service_role` may only select.
+- Erasure: `erase_client` deletes the copy before the client (M25).
+- Published to `powersync` with all 11 columns (M25). Guarded by `sync_guard_test.sql` (S04, S08, S09).
+
+## 11. Tests
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-939 tests in 25 files (Task 13).
+1,074 tests in 29 files (Task 16).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -476,14 +549,14 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - V01–V10 who sees what: owner, manager and coordinator see the whole agency; carers only their own; deactivated members, the other agency's rows, platform staff and `anon` nothing.
   - I01–I22 adding rows: own rows accepted; another member's id, another agency, a coordinator writing for a carer, deactivated members and platform staff refused; blank and 201-character notes refused, 200 accepted; `created_at` not settable; a repeated id fails with `23505` and makes no second row; corrections only within the agency, never to a missing row or itself.
   - F01–F06 the writer fence: before each insert, security definer, not callable, coordinator and owner still add, the privileged path not fenced. The race itself needs two connections and is not covered by any test in the repository yet; the planned two-connection concurrency check script (a later task) should cover it.
-  - B01–B02 the publication lists only `memberships` and `sync_probe` and is not "all tables".
-- `carer_attack_test.sql` (53): two identical agencies built through the real functions (owner, manager, two coordinators of whom one is deactivated, two carers; profiles, a client, events, `sync_probe` rows and one held record). Every attempt is undone straight after it runs. The rule itself is in [ci.md](ci.md).
+  - B01–B02 the publication lists only `carer_client_details`, `memberships`, `sync_probe` and `visits` (since Task 16) and is not "all tables".
+- `carer_attack_test.sql` (53): two identical agencies built through the real functions (owner, manager, two coordinators of whom one is deactivated, two carers; profiles, a client, events, `sync_probe` rows, one held record and, since Task 16, one visit each for the two carers; the `carer_client_details` decision row expects permission denied for everyone). Every attempt is undone straight after it runs. The rule itself is in [ci.md](ci.md).
   - D01–D03 the decision guard: a new table needs a row in `pg_temp.carer_expected`; no stale rows; RLS on.
   - R01–R05 what Carer 1, a coordinator and a deactivated member see in every table; `anon` sees nothing.
   - W01–W16 the exact write rights, and every delete, update and insert refused; `sync_probe` own-row only.
-  - F01–F26 the RPCs and private helpers that may be called, the operator functions refused, and the carer's refusals and self-service; F24–F26 nobody decides their own or another agency's held record, or sends a note as someone else.
+  - F01–F26 the RPCs and private helpers that may be called (F01: 18 RPCs since Task 16, `add_visit` and `cancel_visit` added), the operator functions refused, and the carer's refusals and self-service; F24–F26 nobody decides their own or another agency's held record, or sends a note as someone else.
   - P01–P03 no privilege on private tables or public sequences.
-- `sync_guard_test.sql` (7): S01–S03 no "all tables" or whole-schema publication; S04 `powersync` holds exactly `memberships` and `sync_probe`; S05 no other publication carries a table; S06 why `memberships` is there; S07 audit events, staff profiles and held records are never published.
+- `sync_guard_test.sql` (9): S01–S03 no "all tables" or whole-schema publication; S04 `powersync` holds exactly `carer_client_details`, `memberships`, `sync_probe` and `visits` (since Task 16); S05 no other publication carries a table; S06 why `memberships` is there; S07 audit events, staff profiles, held records and (since Task 16) `clients` are never published; S08 `carer_client_details` holds exactly the 11 approved columns; S09 it is published with exactly those 11 (S08 and S09 added in Task 16).
 - `held_records_test.sql` (87): Agency A (owner, manager, two peer coordinators, four carers, one deactivated by their coordinator), Agency B, a contained Agency C and a platform staff user.
   - P01–P22 protection: read only for signed-in users and the service role, nothing for `anon`, no delete or truncate for `postgres`, only a decision or an erasure may change a row, in no publication, the grants.
   - C01–C14 every row check, an author from another agency, and the same record twice.
@@ -500,3 +573,25 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - F01–F06 the fence's one exception, and that a direct insert cannot use it. F07–F13 (added after review) a reactivated author cannot file a held or dismissed note directly, an accepted one gives the duplicate error, and a direct insert takes the author lock.
   - E01–E10 erasure empties a client's held records and keeps the rows and events; an erased record can only be dismissed, without a note.
 - `held_records_isolation_test.sql` (3): the three held record functions refuse REPEATABLE READ with the generic message.
+- `visits_test.sql` (50): Agency A (owner, manager, coordinator, two carers; two clients; three visits, one cancelled), Agency B and a platform staff user; fixture visits inserted on the operator path.
+  - P01–P06 protection: RLS on, select only on the 11 columns, nothing for `anon`, the service role reads only.
+  - K01–K11 every link and check: another agency's client, assignee, scheduler or canceller; end not after start; more than 24 hours (exactly 24 accepted); bad and half-filled cancellations.
+  - G01–G10 the guard on every path: the plan never changes, one cancellation allowed, a cancelled visit never changes, a delete still works.
+  - R01–R12 who sees what: owner, manager and coordinator see all; each carer only their own (cancelled included); another agency, platform staff and `anon` nothing.
+  - D01–D05 a deactivated carer's visits are unchanged and not cancelled, the coordinator still sees them, the carer sees none, and sees them again after reactivation.
+  - W01–W06 no direct insert, update or delete through the API.
+- `visit_functions_test.sql` (57): Agency A (owner, admin, manager, three coordinators of whom one is deactivated, four carers of whom one is deactivated; clients active, on hold, discharged and one to erase), Agency B and a platform staff user.
+  - A01–A08 `add_visit` by coordinator, manager, admin and owner; assigning yourself; past times; exactly 24 hours; the saved row.
+  - B01–B20 every refusal and its message; refusals make no visit.
+  - C01–C14 `cancel_visit`: who may cancel, twice refused, bad reasons, carers, other agencies and branches, deactivated callers, a deactivated assignee's visit.
+  - K01–K06 the events' exact details, one per accepted call, the exact shape of every visit event (K05, added in review), no text.
+  - E01–E05 erasure deletes the client's visits, leaves others alone, keeps the events.
+  - G01–G04 the grants.
+- `visits_isolation_test.sql` (2): `add_visit` and `cancel_visit` refuse REPEATABLE READ with the generic message.
+- `carer_client_details_test.sql` (24, added in review): Agency A (owner, two coordinators, a carer; two clients added through `add_client`) and Agency B (owner, one client).
+  - P01–P06 protection: RLS on, no rights for `authenticated` or `anon`, the service role reads only, exactly the 11 columns.
+  - C01–C06 the copy follows its client: `add_client`, `update_client_details` and a direct operator update write it; `set_client_status` and `change_client_responsible` do not touch it; one equal copy per client.
+  - G01–G03 the guard on every path: direct insert and update refused, a delete allowed.
+  - R01–R04 no API read for a coordinator, a carer, the owner or `anon`.
+  - E01–E03 erasure removes the copy and leaves other copies alone.
+  - F01–F02 the composite key without cascade; a client cannot be deleted directly while its copy exists.

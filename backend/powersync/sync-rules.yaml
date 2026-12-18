@@ -1,13 +1,27 @@
-# Kharis Care: PowerSync sync config (Task 9, Phase 0).
+# Kharis Care: PowerSync sync config (Task 9, Phase 0; visits added in Task 16).
 #
 # The file name says "sync-rules" (from the task brief), but the contents use
 # SYNC STREAMS, which the PowerSync docs recommend for new projects (Sync Rules
 # are deprecated). This file is the master copy: paste it into the PowerSync
 # dashboard (Sync Streams editor), validate, then deploy. No secrets here.
 #
-# What it does: every signed-in user receives only their OWN sync_probe rows,
-# and only while their membership is active. memberships is read for the
-# lookup but is never sent to the phone. Another agency can never match.
+# What it does, for every signed-in user and only while their membership is
+# active (memberships is read for the lookup but never sent to the phone, and
+# another agency can never match):
+#   my_sync_probe     their OWN sync_probe rows (throwaway, removed after G1).
+#   my_visits         their own visits that are not cancelled.
+#   my_visit_clients  for the clients of those visits, ONLY the 11 columns a
+#                     carer may receive, read from the narrow copy
+#                     carer_client_details (migration 25). clients itself is
+#                     never published: PowerSync's first copy of a table reads
+#                     every column. A cancelled visit drops out, and with it a
+#                     client the user has no other visit with. See
+#                     backend/docs/visits.md.
+# Coordinators and above receive only their own assigned visits here; the
+# agency-wide view is the web dashboard (Phase 2).
+#
+# Deploy order: the migrations must be on hosted, and powersync_role must have
+# select on the tables, BEFORE this file is deployed.
 #
 # auth.user_id() is the "sub" of the Supabase access token, which equals
 # memberships.user_id. The lookup needs memberships in the "powersync"
@@ -25,4 +39,30 @@ streams:
       WHERE membership_id IN (
         SELECT id FROM memberships
         WHERE user_id = auth.user_id() AND status = 'active'
+      )
+
+  my_visits:
+    auto_subscribe: true
+    query: |
+      SELECT id, agency_id, client_id, assigned_member_id, planned_start, planned_end
+      FROM visits
+      WHERE cancelled_at IS NULL
+        AND assigned_member_id IN (
+          SELECT id FROM memberships
+          WHERE user_id = auth.user_id() AND status = 'active'
+        )
+
+  my_visit_clients:
+    auto_subscribe: true
+    query: |
+      SELECT client_id AS id, agency_id, display_name, preferred_name, date_of_birth,
+             address_line1, address_line2, town, postcode, latitude, longitude
+      FROM carer_client_details
+      WHERE client_id IN (
+        SELECT client_id FROM visits
+        WHERE cancelled_at IS NULL
+          AND assigned_member_id IN (
+            SELECT id FROM memberships
+            WHERE user_id = auth.user_id() AND status = 'active'
+          )
       )

@@ -20,6 +20,7 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 - **Request references.** The `request_ref` of `client.erased` and `client.operator_discharged` is a reference code such as `ERASE-2027-001` or `DISCH-2027-001`, never a name. See [clients.md](clients.md).
 - **Staff profiles.** Staff profile events never hold the phone number or the hours, only which columns changed and whether it was a self-change or a clear. See [staff-profiles.md](staff-profiles.md).
 - **Held records.** Held record events never hold the note itself or the words written when dismissing it. The actor of `held_record.created` is the author, even when they are deactivated. For a probe note, `held_record.accepted` is also the late-entry marker. See [held-records.md](held-records.md).
+- **Visits.** Visit events hold ids and the reason code only: never times, names or addresses. They stay when a client is erased. See [visits.md](visits.md).
 
 ## Who can see what
 
@@ -52,8 +53,10 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 | `held_record.created` | app | held_record | `reason_code`, `target_table`, `record_id` (the record's own id, made on the phone) | `submit_probe_note` |
 | `held_record.accepted` | app | held_record | `reason_code` (why it had been held), `record_id` | `accept_held_record` |
 | `held_record.dismissed` | app | held_record | `reason_code` (why it had been held), `dismiss_reason`. Never the dismiss note. | `dismiss_held_record` |
+| `visit.added` | app | visit | `client` (client id), `assigned` (membership id). Never the planned times. | `add_visit` |
+| `visit.cancelled` | app | visit | `reason` (the cancel reason code) | `cancel_visit` |
 
-The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. `staff_profile_functions_test.sql` (K01) does the same for staff profile events, and (K03) checks that no staff profile event holds a digit. `held_records_test.sql` (S11) and `held_record_decisions_test.sql` (A04, D04) check the exact keys of the held record events, and D11 checks that none holds text from a note. A new action needs a new row here and in the matching test.
+The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. `staff_profile_functions_test.sql` (K01) does the same for staff profile events, and (K03) checks that no staff profile event holds a digit. `held_records_test.sql` (S11) and `held_record_decisions_test.sql` (A04, D04) check the exact keys of the held record events, and D11 checks that none holds text from a note. `visit_functions_test.sql` (K01, K02) checks the exact details of the visit events, and (K05) that none holds text. A new action needs a new row here and in the matching test.
 
 ## Adding a new action
 

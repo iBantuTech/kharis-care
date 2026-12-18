@@ -392,8 +392,8 @@ select is(pg_temp.try(pg_temp.ins(pg_temp.u('fence-op'), pg_temp.u('agencyA'), p
 -- ===== B01-B02: the publication =====
 select is((select array_agg(t.schemaname || '.' || t.tablename order by t.tablename)
              from pg_publication_tables t where t.pubname = 'powersync'),
-  array['public.memberships', 'public.sync_probe']::text[],
-  'B01 the powersync publication lists only memberships and sync_probe');
+  array['public.carer_client_details', 'public.memberships', 'public.sync_probe', 'public.visits']::text[],
+  'B01 the powersync publication lists only carer_client_details, memberships, sync_probe and visits');
 select ok((select not p.puballtables from pg_publication p where p.pubname = 'powersync'),
   'B02 the powersync publication is not for all tables');
 
