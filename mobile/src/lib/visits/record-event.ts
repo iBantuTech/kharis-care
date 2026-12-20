@@ -16,11 +16,12 @@ import { type EventKind, type Fix, isNear, type Point } from './visit-rules.ts';
 
 // Resolves as soon as the tap is safe on the phone. false: this visit already
 // has one (a double tap), so nothing was saved. Throws only when the phone
-// could not save it; the screen must then say so.
+// could not save it; the screen must then say so. Two kinds ("Check in now"
+// at a check-out) are saved together, with one time and one location.
 export async function recordTap(input: {
   identity: Identity;
   visitId: string;
-  kind: EventKind;
+  kinds: EventKind[];
   // Where the client lives, if known: for "last seen near".
   client: Point | null;
   // The carer was asked and wants to send another one. See saveTap().
@@ -28,31 +29,48 @@ export async function recordTap(input: {
 }): Promise<boolean> {
   // First of all: the moment of the tap.
   const tappedAt = Date.now();
-  const { identity, visitId, kind, client, again = false } = input;
-  const id = await saveTap({
+  const { identity, visitId, kinds, client, again = false } = input;
+  const ids = await saveTap({
     userId: identity.userId,
     agencyId: identity.agencyId,
     membershipId: identity.membershipId,
     visitId,
-    kind,
+    kinds,
     tappedAt,
     again,
   });
-  if (id === null) return false;
+  if (ids === null) return false;
 
   // Goes on by itself after this function has answered.
-  void addLocation(id, tappedAt).then((fix) => {
-    if (kind === 'check_in') return markIfNear(fix, client, visitId, identity.userId);
+  void addLocation(ids, tappedAt).then((fix) => {
+    if (kinds.includes('check_in')) return markIfNear(fix, client, visitId, identity.userId);
   });
   return true;
 }
 
-async function addLocation(id: string, tappedAt: number): Promise<Fix | null> {
+const FINISH_TRIES = 3;
+const FINISH_RETRY_MS = 2_000;
+
+async function addLocation(ids: string[], tappedAt: number): Promise<Fix | null> {
   const fix = await findLocation(tappedAt);
-  // If this fails, the tap is still safe: the next start of the app finishes
-  // it without a location.
-  await finishTap(id, fix).catch(() => {});
+  for (const id of ids) await finishWithRetries(id, fix);
   return fix;
+}
+
+// Tries again in this run, so a tap does not stay "Finding your location…"
+// until the app is next started (CodeRabbit, 2026-12-20). If every try fails
+// the tap is still safe: the next start finishes it without a location.
+async function finishWithRetries(id: string, fix: Fix | null): Promise<void> {
+  for (let attempt = 1; attempt <= FINISH_TRIES; attempt++) {
+    try {
+      await finishTap(id, fix);
+      return;
+    } catch {
+      if (attempt < FINISH_TRIES) {
+        await new Promise((resolve) => setTimeout(resolve, FINISH_RETRY_MS));
+      }
+    }
+  }
 }
 
 // --- Last seen near the client ----------------------------------------------------

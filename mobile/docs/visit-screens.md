@@ -30,7 +30,7 @@ It shows the visits from 2 days back to 7 days ahead, in this order:
 | Checked in | A check-in, no check-out |
 | Finished | A check-out |
 | No check-in recorded | Nothing recorded, and the planned end has passed. Never "missed" or "late": the phone cannot know that |
-| Cancelled | The office cancelled it. Shown in grey |
+| Cancelled | The office cancelled it. The row has a grey background; its text stays at full strength, so it is still easy to read |
 
 A waiting or rejected check-in counts too, so a carer is not asked to check in twice.
 
@@ -46,7 +46,7 @@ It shows the day and times, the state, what was recorded, the buttons, the clien
 | Taps **Check in** on a visit for another day | "This visit is planned for Tue 22 Dec. Check in anyway?" |
 | Taps **Check in** on a cancelled visit | "This visit was cancelled. Check in anyway?" |
 | Taps **Check out** after checking in | Saved at once |
-| Taps **Check out** without checking in | "You have not checked in. Check in now?" with "Check in now" (records both, with the time now), "Check out without checking in" and "Go back" |
+| Taps **Check out** without checking in | "You have not checked in. Check in now?" with "Check in now" (records both in one step, with the time now: both are saved or neither), "Check out without checking in" and "Go back" |
 | Taps **Check out again** on a visit that has a check-out | "This visit already has a check-out. Send another one? Your manager will decide." with "Send another" and "Go back" |
 | Does nothing after the start has passed | A quiet line: "Not checked in. Check in now?" |
 
@@ -74,6 +74,7 @@ A check-in made by mistake cannot be undone, and its visit can no longer be canc
 2. **The phone looks for its location** for up to 20 seconds and keeps the most exact one. It stops early at 20 metres or better. The screen shows "Finding your location…" and the carer can go on.
 3. **The row becomes one event** in `visit_events`, in a single step: either both changes happen or neither. From then on it is in the upload queue.
 4. **If the app is closed during the wait**, the next start finishes the event as "location unavailable".
+5. **If step 3 fails** (a phone database error), it is tried again up to 3 times, 2 seconds apart. If all fail, the tap is still safe and the next start finishes it.
 
 There is always exactly one event, with the same id, however often it is sent. No usable location in time gives "location unavailable". A location without an accuracy is not used (iPhones mark a bad one with a negative accuracy). Neither is a remembered one from more than 10 seconds before the tap.
 
@@ -90,7 +91,7 @@ After "Not now", it can ask again when the app is next opened, but not within 5 
 
 While a carer is checked in and has the visit open, the phone looks at most every 5 minutes whether it is within 500 m of the client. A check-in and the "Check out now?" look count too. It keeps **the time only, never the place**, in `last_seen_near`.
 
-It is **not uploaded**. It is kept for Phase 2, when a manager and a carer may need to agree on a check-out time. It is cleared at every sign-out, and when the visit leaves the list.
+It is **not uploaded**. It is kept for Phase 2, when a manager and a carer may need to agree on a check-out time. It is cleared at every sign-out, and when the visit leaves the list. A look that ends after a sign-out writes nothing unless the same person is signed in again.
 
 ## 7. The numbers
 
@@ -153,7 +154,9 @@ In `mobile/src/`. The rules that need no phone are in their own files, and each 
 | Permission refused | This app is not allowed to use your location. | Open settings |
 | Location off for the whole phone | Location is switched off on this phone. | Turn on |
 
-The phone's own permission question appears by itself at most once each time the app is started, when a visit is opened. The settings open only when the carer taps the button.
+The phone's own permission question appears by itself at most once each time the app is started, when a visit is opened. Only that question: the settings, and the question to switch location on, open only when the carer taps the button.
+
+**The iPhone permission text** names every use: at a check-in or check-out, while a visit is open, and when the app is opened while still checked in to a visit that has ended (for "Check out now?").
 
 The line looks again when the app is opened, and on Android also when the panel at the top of the phone closes. Location can be switched off there without leaving the app.
 
@@ -420,7 +423,7 @@ npm test
 npx expo start --dev-client --localhost --max-workers 2 --clear
 ```
 
-**Step 3. Add two visits.** In the SQL editor, **once**, at any time of day. (Around midnight the ended visit can count as yesterday. Then a check-in first asks "This visit is planned for … Check in anyway?" Tap **Check in anyway** and go on.)
+**Step 3. Add three visits.** In the SQL editor, **once**, at any time of day. (Around midnight the ended visit can count as yesterday. Then a check-in first asks "This visit is planned for … Check in anyway?" Tap **Check in anyway** and go on.) The third visit is cancelled straight away, for step 6.
 
 ```sql
 begin;
@@ -428,6 +431,13 @@ select set_config('request.jwt.claims', json_build_object(
   'sub', (select id from auth.users where email = 'owner.b@test.local'),
   'role', 'authenticated')::text, true);
 set local role authenticated;
+
+select set_config('test.cancelled', public.add_visit(
+  (select c.id from public.clients c where c.display_name = 'Test Client B2'),
+  (select v.assigned_member_id from public.visits v limit 1),
+  date_trunc('minute', now()) - interval '10 min',
+  date_trunc('minute', now()) + interval '3 hours')::text, true);
+select public.cancel_visit(current_setting('test.cancelled')::uuid, 'client_cancelled');
 
 with plan (n, checks, starts_in, ends_in) as (values
   (1, 'V15 (already ended)', interval '-95 min', interval '-50 min'),
@@ -442,14 +452,19 @@ select checks,
          date_trunc('minute', now()) + starts_in,
          date_trunc('minute', now()) + ends_in) as visit_id
   from plan
- order by n;
+union all
+select 'V11 (cancelled)',
+       to_char((date_trunc('minute', now()) - interval '10 min') at time zone 'Africa/Harare',
+               'Dy HH24:MI'),
+       current_setting('test.cancelled')::uuid;
 commit;
 ```
 
-It prints 2 lines. Write down both start times:
+It prints 3 lines. Write down the start times:
 
 - The **ended visit** (the line "V15"). Do not open it before step 10.
 - The **open visit** (the line "V7, V8, V19").
+- The **cancelled visit** (the line "V11"), for step 6.
 
 **Step 4. Start Fake GPS.** Press Stop if it is running. Set 51.500000, -0.120000 and accuracy **10 m**. Press Play. Open Google Maps: the dot must be in **central London**. If not, stop here.
 
@@ -457,7 +472,7 @@ It prints 2 lines. Write down both start times:
 
 **Step 6. The cancelled visit (V11).**
 
-1. Open the grey visit that says **Cancelled**.
+1. Open the **cancelled visit** from step 3 (grey, "Cancelled", with the start time you wrote down).
 2. Tap **Check in**. It asks "This visit was cancelled. Check in anyway?" Tap **Check in anyway**.
 3. Wait for Saved, then tap **Check out**.
 

@@ -99,7 +99,7 @@ async function checkOnce(identity: Identity, read: () => Visit[] | null): Promis
       const visit = read()?.find((other) => other.id === id);
       if (!visit || !isOverdue(visit) || AppState.currentState !== 'active') continue;
       if (!(await ask(visit)) || read() === null) continue;
-      await recordTap({ identity, visitId: id, kind: 'check_out', client: point });
+      await recordTap({ identity, visitId: id, kinds: ['check_out'], client: point });
     }
   } catch {
     Alert.alert('Not checked out', 'Your check-out could not be saved. Please open the visit and try again.');

@@ -14,6 +14,7 @@ const light = {
   text: '#111111',
   muted: '#555555',
   border: '#888888',
+  cancelled: '#e9e9e9',
   action: '#1f5fbf',
   onAction: '#ffffff',
 };
@@ -22,6 +23,7 @@ const dark: typeof light = {
   text: '#f2f2f2',
   muted: '#bbbbbb',
   border: '#777777',
+  cancelled: '#262626',
   action: '#8ab4ff',
   onAction: '#000000',
 };
@@ -74,7 +76,9 @@ export function Button(props: {
   );
 }
 
-// A row of a list that can be tapped. grey: a cancelled visit.
+// A row of a list that can be tapped. grey: a cancelled visit. A grey
+// background, never faded text: it must stay easy to read (CodeRabbit,
+// 2026-12-20).
 export function Row(props: { onPress: () => void; grey?: boolean; children: ReactNode }) {
   const colors = useColors();
   return (
@@ -84,7 +88,7 @@ export function Row(props: { onPress: () => void; grey?: boolean; children: Reac
       style={({ pressed }) => [
         styles.row,
         { borderColor: colors.border },
-        props.grey && styles.grey,
+        props.grey && { backgroundColor: colors.cancelled },
         pressed && styles.dimmed,
       ]}>
       {props.children}
@@ -171,7 +175,6 @@ const styles = StyleSheet.create({
   },
   buttonText: { fontSize: 20, fontWeight: '700', textAlign: 'center' },
   row: { borderWidth: 1, borderRadius: 8, padding: 14, gap: 6, minHeight: 56 },
-  grey: { opacity: 0.6 },
   dimmed: { opacity: 0.5 },
   word: {
     alignSelf: 'flex-start',

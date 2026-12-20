@@ -23,6 +23,8 @@ import { PowerSyncDatabase, SyncStreamConnectionMethod } from '@powersync/react-
 
 import type { EventKind, Fix } from '@/lib/visits/visit-rules';
 
+import { supabase } from '@/lib/supabase';
+
 import { SupabaseConnector } from './connector';
 import { AppSchema } from './schema';
 
@@ -103,8 +105,10 @@ export async function saveNote(input: {
 // Taps whose location is being looked for right now, in this run of the app.
 const waitingTaps = new Set<string>();
 
-// Saves the tap and returns its id. Returns null when this visit already has
-// one of this kind on this phone (a double tap): nothing is saved then.
+// Saves the tap and returns the id of each kind, in order. Returns null when
+// this visit already has one of these kinds on this phone (a double tap):
+// nothing is saved then. Two kinds ("Check in now" at a check-out) are saved
+// in one step: both or neither (CodeRabbit, 2026-12-20).
 // again: the carer was asked and wants to send another one (the owner's
 // decision, 2026-12-20). The server keeps the first that arrives and holds the
 // other for a manager. Even then not while the last tap is still being
@@ -114,38 +118,44 @@ export async function saveTap(input: {
   agencyId: string;
   membershipId: string;
   visitId: string;
-  kind: EventKind;
+  kinds: EventKind[];
   tappedAt: number;
   again: boolean;
-}): Promise<string | null> {
+}): Promise<string[] | null> {
   return saveThroughGate(() =>
     db.writeTransaction(async (tx) => {
-      const { unfinished, finished } = await tx.get<{ unfinished: number; finished: number }>(
-        `SELECT (SELECT count(*) FROM pending_events WHERE visit_id = ?1 AND kind = ?2 AND user_id = ?3)
-                  AS unfinished,
-                (SELECT count(*) FROM held_events WHERE visit_id = ?1 AND kind = ?2 AND user_id = ?3)
-              + (SELECT count(*) FROM visit_events WHERE visit_id = ?1 AND kind = ?2) AS finished`,
-        [input.visitId, input.kind, input.userId],
-      );
-      if (unfinished > 0 || (finished > 0 && !input.again)) return null;
-      const { id } = await tx.get<{ id: string }>('SELECT uuid() AS id');
-      // Before the row exists, so finishLeftoverTaps() never takes it.
-      waitingTaps.add(id);
-      await tx.execute(
-        `INSERT INTO pending_events
-           (id, user_id, agency_id, membership_id, visit_id, kind, occurred_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id,
-          input.userId,
-          input.agencyId,
-          input.membershipId,
-          input.visitId,
-          input.kind,
-          new Date(input.tappedAt).toISOString(),
-        ],
-      );
-      return id;
+      for (const kind of input.kinds) {
+        const { unfinished, finished } = await tx.get<{ unfinished: number; finished: number }>(
+          `SELECT (SELECT count(*) FROM pending_events WHERE visit_id = ?1 AND kind = ?2 AND user_id = ?3)
+                    AS unfinished,
+                  (SELECT count(*) FROM held_events WHERE visit_id = ?1 AND kind = ?2 AND user_id = ?3)
+                + (SELECT count(*) FROM visit_events WHERE visit_id = ?1 AND kind = ?2) AS finished`,
+          [input.visitId, kind, input.userId],
+        );
+        if (unfinished > 0 || (finished > 0 && !input.again)) return null;
+      }
+      const ids: string[] = [];
+      for (const kind of input.kinds) {
+        const { id } = await tx.get<{ id: string }>('SELECT uuid() AS id');
+        // Before the row exists, so finishLeftoverTaps() never takes it.
+        waitingTaps.add(id);
+        ids.push(id);
+        await tx.execute(
+          `INSERT INTO pending_events
+             (id, user_id, agency_id, membership_id, visit_id, kind, occurred_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            input.userId,
+            input.agencyId,
+            input.membershipId,
+            input.visitId,
+            kind,
+            new Date(input.tappedAt).toISOString(),
+          ],
+        );
+      }
+      return ids;
     }),
   );
 }
@@ -208,6 +218,11 @@ export async function saveLastSeenNear(input: {
   seenAt: number;
 }): Promise<void> {
   if (gateClosed) return;
+  // A look started before a sign-out can end after the next sign-in: write
+  // only for the person who is signed in now (CodeRabbit, 2026-12-20). The
+  // saved session is read from the phone, so this works offline.
+  const { data } = await supabase.auth.getSession();
+  if (data.session?.user.id !== input.userId) return;
   await db.writeTransaction(async (tx) => {
     await tx.execute('DELETE FROM last_seen_near WHERE id = ?', [input.visitId]);
     await tx.execute('INSERT INTO last_seen_near (id, user_id, seen_at) VALUES (?, ?, ?)', [

@@ -72,15 +72,13 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
     (daysFromToday(visit.start, now) > 0 || daysFromToday(visit.end ?? visit.start, now) < 0);
   const plannedFor = `This visit is planned for ${shortDay(visit.start ?? now)}.`;
 
-  // Saves one or two taps, in order. again: send another one of the same kind.
+  // Saves one or two taps, in one step. again: send another one of the same kind.
   async function record(kinds: EventKind[], again = false) {
     if (saving) return;
     setSaving(true);
     setProblem(null);
     try {
-      for (const kind of kinds) {
-        await recordTap({ identity, visitId: visit.id, kind, client: visit.point, again });
-      }
+      await recordTap({ identity, visitId: visit.id, kinds, client: visit.point, again });
     } catch (e) {
       setProblem(
         e instanceof SavingClosedError

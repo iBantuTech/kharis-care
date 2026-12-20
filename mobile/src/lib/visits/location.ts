@@ -45,6 +45,19 @@ export async function getLocationAccess(): Promise<LocationAccess> {
   }
 }
 
+// Only the phone's own permission question, when it may still be asked. Never
+// opens the settings or asks to switch location on: that is only for the
+// button (CodeRabbit, 2026-12-20).
+export async function askLocationPermission(): Promise<LocationAccess> {
+  try {
+    const access = await getLocationAccess();
+    if (access !== 'askable') return access;
+    return readAccess(await Location.requestForegroundPermissions());
+  } catch {
+    return getLocationAccess();
+  }
+}
+
 // Helps the carer turn it on, one step at a time, and returns how it stands
 // afterwards. Saying no is always fine: care goes on without a location.
 export async function helpTurnOnLocation(): Promise<LocationAccess> {

@@ -5,7 +5,12 @@
 import { useEffect, useState } from 'react';
 import { AppState, Platform } from 'react-native';
 
-import { getLocationAccess, helpTurnOnLocation, type LocationAccess } from '@/lib/visits/location';
+import {
+  askLocationPermission,
+  getLocationAccess,
+  helpTurnOnLocation,
+  type LocationAccess,
+} from '@/lib/visits/location';
 
 import { Notice } from './ui';
 
@@ -33,7 +38,7 @@ export function LocationLine({ ask = false }: { ask?: boolean }) {
       let now = await getLocationAccess();
       if (ask && !askedInThisRun && now === 'askable') {
         askedInThisRun = true;
-        now = await helpTurnOnLocation();
+        now = await askLocationPermission();
       }
       if (current) setAccess(now);
     }
