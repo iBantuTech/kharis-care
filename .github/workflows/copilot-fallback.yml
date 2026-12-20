@@ -1,0 +1,49 @@
+name: Copilot review fallback
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  pull-requests: write
+
+concurrency:
+  group: copilot-fallback-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Allow CodeRabbit time to review
+        run: sleep 600
+
+      - name: Request Copilot only if CodeRabbit did not review this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          current_head_sha="$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" --jq '.head.sha')"
+          if [[ "$current_head_sha" != "$EXPECTED_HEAD_SHA" ]]; then
+            echo "Pull request head changed; the newer run will handle it."
+            exit 0
+          fi
+
+          coderabbit_reviewed="$(gh api --paginate --slurp \
+            "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" |
+            jq -r --arg head "$EXPECTED_HEAD_SHA" \
+              'any(.[][]; .user.login == "coderabbitai[bot]" and .commit_id == $head)')"
+
+          if [[ "$coderabbit_reviewed" == "true" ]]; then
+            echo "CodeRabbit reviewed this commit; skipping Copilot."
+            exit 0
+          fi
+
+          gh api --method POST \
+            "repos/$GH_REPO/pulls/$PR_NUMBER/copilot-code-review"
