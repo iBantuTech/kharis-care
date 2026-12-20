@@ -2,7 +2,9 @@
 
 Status: built in Task 13b and proven on a real phone (Samsung S9, Android 10) against hosted `kharis-care-dev` on 2026-12-16. The server side is in [backend/docs/held-records.md](../../backend/docs/held-records.md).
 
-This is built on the throwaway `sync_probe` notes first. Real care records follow the same rule, but get their own design in Phase 1.
+This was built on the throwaway `sync_probe` notes first. Since Task 17 the notes screen exists only in development builds.
+
+**Check-ins and check-outs follow the same rules** (sections 1, 3, 5 and 6). They have their own upload door, `submit_visit_event`, their own table on the phone, `held_events`, and their own texts: see [visit-screens.md](visit-screens.md). Two reasons exist only for them: `visit_not_assigned` and `already_recorded`.
 
 ## 1. The rule
 
@@ -92,9 +94,9 @@ Defined in `src/lib/powersync/schema.ts`. It is **local-only**: PowerSync never 
 
 **Sign-out blocked by a `not_sent` note:** "You cannot sign out yet. A note that could not be sent is only on this phone."
 
-**A different user refused:** "This phone holds notes from another user that have not reached the server. That user must sign in on this phone first, or speak to their manager."
+**A different user refused:** "This phone holds records from another user that have not reached the server. That user must sign in on this phone first, or speak to their manager."
 
-**A deactivated carer who opens the app with unsent notes:** the app sends the waiting notes first, then signs them out. The server puts those notes on the shelf. If sending fails, the notes stay on the phone and the next sign-in tries again. The app waits **30 seconds** at most (the owner's decision, 2026-12-16): then it cancels the request, waits for the upload to stop, and signs out. If the server already had the cancelled note, sending it again creates no duplicate. This is in `src/lib/identity.ts` and `sendWaitingNotes()` in `src/lib/powersync/database.ts`.
+**A deactivated carer who opens the app with unsent notes:** the app sends the waiting notes first, then signs them out. The server puts those notes on the shelf. If sending fails, the notes stay on the phone and the next sign-in tries again. The app waits **30 seconds** at most (the owner's decision, 2026-12-16): then it cancels the request, waits for the upload to stop, and signs out. If the server already had the cancelled note, sending it again creates no duplicate. This is in `src/lib/identity.ts` and `sendWaitingRecords()` in `src/lib/powersync/database.ts`.
 
 ## 6. Logging and Sentry
 

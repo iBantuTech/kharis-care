@@ -1,7 +1,7 @@
 // DEVELOPMENT BUILDS ONLY (Task 10, the five sync tests).
 //
-// Loaded by app/index.tsx with require() inside `if (__DEV__)`, so a
-// production bundle never contains this file. It lives in components/, not
+// Loaded by app/index.tsx and notes-screen.tsx with require() inside a
+// __DEV__ check, so a production bundle never contains this file. It lives in components/, not
 // app/, because every file in app/ becomes a screen, even in production.
 //
 // It helps run two sync tests on one phone:
@@ -25,6 +25,7 @@
 // Every value in them is made up.
 
 import * as Sentry from '@sentry/react-native';
+import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
@@ -36,9 +37,48 @@ import {
 } from '@/lib/powersync/connector';
 import { getCachedIdentity } from '@/lib/identity';
 import { saveNote, waitingUploadCount } from '@/lib/powersync/database';
+import { devLocationProviderName, devUseAndroidLocation } from '@/lib/visits/location';
 
 function shortId(id: string): string {
   return id.slice(0, 8);
+}
+
+// On the visits screen (Task 17): the way to the notes screen, and a switch
+// that makes this phone find its location without Google services, as the
+// Huawei does. The switch lasts until the app closes.
+export function DevVisitTools() {
+  const dark = useColorScheme() === 'dark';
+  const text = dark ? '#f2f2f2' : '#111111';
+  const [provider, setProvider] = useState(devLocationProviderName);
+  const withoutGoogle = provider === 'Android';
+
+  function switchLocation() {
+    devUseAndroidLocation(!withoutGoogle);
+    setProvider(devLocationProviderName());
+  }
+
+  return (
+    <View style={styles.panel}>
+      <Text style={[styles.heading, { color: text }]}>
+        Developer tools (development builds only)
+      </Text>
+      <Pressable
+        onPress={() => router.push('/dev-notes')}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.button, pressed && styles.dimmed]}>
+        <Text style={styles.buttonText}>Open My notes</Text>
+      </Pressable>
+      <Text style={[styles.info, { color: text }]}>Location from: {provider}</Text>
+      <Pressable
+        onPress={switchLocation}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.button, pressed && styles.dimmed]}>
+        <Text style={styles.buttonText}>
+          {withoutGoogle ? 'Use Google location again' : 'Find location without Google'}
+        </Text>
+      </Pressable>
+    </View>
+  );
 }
 
 export function DevPanel() {

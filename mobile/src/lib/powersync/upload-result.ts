@@ -1,18 +1,25 @@
-// What the server's answer to one uploaded note means (Task 13b).
+// What the server's answer to one uploaded record means: a note (Task 13b) or
+// a check-in or check-out (Task 17).
 //
-// The ONE place that knows the answers of public.submit_probe_note (see
-// backend/docs/held-records.md). Its errors all share the code P0001 and
-// differ only by message, so the exact messages are listed here. When the
-// server gets its own error codes, only this file changes.
+// The ONE place that knows the answers of the two upload doors,
+// public.submit_probe_note and public.submit_visit_event (see
+// backend/docs/held-records.md). Both give the same four outcomes and the
+// same errors. The errors all share the code P0001 and differ only by
+// message, so the exact messages are listed here. When the server gets its
+// own error codes, only this file changes.
 //
-// Pure: no database, no network, no logging. Never put note text or a
-// server message in a result: the connector logs what is returned here.
+// Pure: no database, no network, no logging. Never put a record's content or
+// a server message in a result: the connector logs what is returned here.
+// Tested in mobile/tests/upload-result.test.ts.
 
 export type HeldReason =
   | 'author_not_active'
   | 'access_changed'
   | 'agency_contained'
-  | 'invalid_record';
+  | 'invalid_record'
+  // Visit events only:
+  | 'visit_not_assigned'
+  | 'already_recorded';
 
 export type UploadResult =
   // Filed on the server.
@@ -37,6 +44,8 @@ const HELD_REASONS: readonly string[] = [
   'access_changed',
   'agency_contained',
   'invalid_record',
+  'visit_not_assigned',
+  'already_recorded',
 ] satisfies HeldReason[];
 
 // P0001, but sending again later can work.
@@ -56,7 +65,7 @@ const NEVER_MESSAGES: readonly string[] = [
 
 const RAISED_BY_FUNCTION = 'P0001';
 
-// Nothing is wrong with the note: a deadlock, or the server is not set up
+// Nothing is wrong with the record: a deadlock, or the server is not set up
 // correctly (function missing, not callable, or its schema not exposed).
 const RETRY_CODES: readonly string[] = [
   '40P01',
@@ -91,7 +100,7 @@ function readAnswer(data: unknown): UploadResult {
       : // A reason added later: held all the same, shown with the general text.
         { kind: 'held', reason: 'invalid_record', known: false };
   }
-  // Not an answer from our function. Sending again is safe: a note that was
+  // Not an answer from our function. Sending again is safe: a record that was
   // filed comes back as "duplicate".
   return { kind: 'retry' };
 }
@@ -114,6 +123,6 @@ export function classifyUpload({ data, error, status }: UploadResponse): UploadR
 
   // Class 22: a value the database could not read, such as a malformed id
   // or time. Anything else is a refusal we do not know. The phone keeps the
-  // note either way.
+  // record either way.
   return { kind: 'not_sent', known: code.startsWith('22') };
 }

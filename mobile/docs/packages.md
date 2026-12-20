@@ -22,6 +22,8 @@ Rule for every update: stay inside the current Expo SDK (58), take only what Exp
 
 Expo's tool also added `"expo-status-bar"` to the plugins list in `mobile/app.json`. This is a build-time helper that can set the status bar's style. With no options, as here, it changes nothing. It is the place to set the status bar style later (week-3 styling).
 
+**Added in Task 17 (19 Dec 2026):** `expo-location` ~58.0.24, chosen by `npx expo install`. The app uses its newer half, `expo-location/next`, which is a beta: read its change list before every update. Why, and what it may do: [visit-screens.md](visit-screens.md), section 9. `npm audit` did not change.
+
 **Web** (`web/package.json`):
 
 | Package | Before | After |
@@ -73,6 +75,7 @@ Web, from `C:\dev\kharis-care\web`: `npm outdated`, `npm audit`, then `npm insta
 
 **Always:**
 
+- `npm test` in `mobile` (since Task 17). It uses Node's own test runner, so there is no test package. Node prints a "Module type" warning, which is harmless: do **not** add `"type": "module"` to `package.json`.
 - `npx tsc --noEmit` and `npx expo lint` in `mobile`; `npm run build`, `npx tsc --noEmit` and `npm run lint` in `web`.
 - The quick sync check on the phone, as Carer A, against hosted. Server checks are the read-only queries in the gitignored `notes/sync-tests-checks.sql`.
   - **Q1** Sign in online; earlier notes show Saved.
@@ -82,8 +85,12 @@ Web, from `C:\dev\kharis-care\web`: `npm outdated`, `npm audit`, then `npm insta
   - **Q5** Developer button "Add a note the server will hold": Rejected with its reason; the next note is filed.
   - **Q6** Developer button "Send a test error" (mark the Sentry issue Resolved first, or no email comes): email arrives, ids only.
   - **Q7** Search the Metro terminal for `Trying to close` and `VirtualizedList`, and count them.
-- The production-bundle check: `npx expo export --platform android --no-bytecode --max-workers 2` (Metro stopped), search `dist`, then delete it. These must give **0 files**: `Developer tools`, `Upload the next note twice`, `Correct this note`, `Wait until all notes have uploaded`, `Rejected-note tests`, `Add a note the server will hold`, `Add a note the server will refuse`, `Test note added`, `DEV-invalid`, `DEV-too-large`, `Sentry tests`, `Send a test error`, `Kharis test error`, `FAKE-CONSOLE-MARKER`, `fakebearer123`, `Native crash (closes the app)`, `devLoseNextAnswer`, `devLostAnswer`, `DEV sync_probe`, and the old drop policy `sync_probe upload dropped`. These must be **found**: `Waiting to upload`, `Rejected means a note was not`, `ingest.de.sentry.io`. Add any new developer-only text to this list.
+- The production-bundle check: `npx expo export --platform android --no-bytecode --max-workers 2` (Metro stopped), search `dist`, then delete it. These must give **0 files**: `Developer tools`, `Upload the next note twice`, `Correct this note`, `Wait until all notes have uploaded`, `Rejected-note tests`, `Add a note the server will hold`, `Add a note the server will refuse`, `Test note added`, `DEV-invalid`, `DEV-too-large`, `Sentry tests`, `Send a test error`, `Kharis test error`, `FAKE-CONSOLE-MARKER`, `fakebearer123`, `Native crash (closes the app)`, `devLoseNextAnswer`, `devLostAnswer`, `already on the server, counted as done` (it replaces `DEV sync_probe`), `Open My notes`, `Find location without Google`, `Use Google location again`, `Location from:`, `Rejected means a note was not` (the notes screen is for developers only since Task 17), and the old drop policy `sync_probe upload dropped`. These must be **found**: `Waiting to upload`, `No check-in recorded`, `ingest.de.sentry.io`. Add any new developer-only text to this list.
 - On web, the production-build check in [web/docs/sentry.md](../../web/docs/sentry.md), section 4.
+
+**Type definitions for the tests.** `tsconfig.json` names `node`, so the type check knows Node's test functions. `@types/node` comes with the Sentry package and is not in `package.json`. If a Sentry update ever removes it, `npx tsc --noEmit` says it cannot find `node`: add it then with `npm install --save-dev @types/node`.
+
+**After adding or renaming a screen,** the type check can complain about an unknown route. Expo writes its list of screens when Metro starts, so start Metro once.
 
 ## 5. Accepted audit findings
 
