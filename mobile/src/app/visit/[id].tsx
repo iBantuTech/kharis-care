@@ -78,7 +78,13 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
     setSaving(true);
     setProblem(null);
     try {
-      await recordTap({ identity, visitId: visit.id, kinds, client: visit.point, again });
+      const saved = await recordTap({ identity, visitId: visit.id, kinds, client: visit.point, again });
+      // "Check in now" is refused when a check-in arrived a moment before
+      // (from sync, or another tap): still save the check-out, which is what
+      // the carer asked for (CodeRabbit, 2026-12-21).
+      if (!saved && kinds.length > 1) {
+        await recordTap({ identity, visitId: visit.id, kinds: ['check_out'], client: visit.point });
+      }
     } catch (e) {
       setProblem(
         e instanceof SavingClosedError

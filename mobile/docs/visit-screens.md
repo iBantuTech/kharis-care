@@ -76,6 +76,8 @@ A check-in made by mistake cannot be undone, and its visit can no longer be canc
 4. **If the app is closed during the wait**, the next start finishes the event as "location unavailable".
 5. **If step 3 fails** (a phone database error), it is tried again up to 3 times, 2 seconds apart. If all fail, the tap is still safe and the next start finishes it.
 
+"Check in now" saves its two taps in one step and finishes them in one step, so both have the same time and the same location. If a check-in arrived a moment before (the combined save is then refused), the check-out is saved on its own.
+
 There is always exactly one event, with the same id, however often it is sent. No usable location in time gives "location unavailable". A location without an accuracy is not used (iPhones mark a bad one with a negative accuracy). Neither is a remembered one from more than 10 seconds before the tap.
 
 ## 5. "Check out now?"
@@ -181,7 +183,8 @@ The line looks again when the app is opened, and on Android also when the panel 
 - A dismissed check-in stays "Rejected" on the phone.
 - When a colleague's check-in is accepted for a visit, the assigned carer's phone does not receive it and still says "No check-in recorded".
 - A phone clock more than 10 seconds ahead can make good locations look too old, so the event says "location unavailable".
-- Going back to an app version from before Task 17 is not safe while a check-in is waiting.
+- **Going back to an app version from before Task 17** loses anything only on this phone: a check-in or check-out waiting to upload, a tap still finding its location, or a rejected one that was never sent. The older app skips them. Before installing an older build, sign out: the app refuses while any such record exists, so a finished sign-out proves nothing is left.
+- **After the app signs a carer out** (for example when they were deactivated) while a record still waits, everything stays on the phone so that record is not lost: the visits and the clients' details too (addresses, dates of birth). Nobody else can sign in until it has uploaded. "Last seen near" times are cleared anyway. Clearing the rest while keeping the waiting record needs the encrypted phone database (block 3c) and goes on the data-protection adviser list.
 
 ## 11. The phone checklist
 

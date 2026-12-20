@@ -53,17 +53,17 @@ const FINISH_RETRY_MS = 2_000;
 
 async function addLocation(ids: string[], tappedAt: number): Promise<Fix | null> {
   const fix = await findLocation(tappedAt);
-  for (const id of ids) await finishWithRetries(id, fix);
+  await finishWithRetries(ids, fix);
   return fix;
 }
 
 // Tries again in this run, so a tap does not stay "Finding your location…"
 // until the app is next started (CodeRabbit, 2026-12-20). If every try fails
 // the tap is still safe: the next start finishes it without a location.
-async function finishWithRetries(id: string, fix: Fix | null): Promise<void> {
+async function finishWithRetries(ids: string[], fix: Fix | null): Promise<void> {
   for (let attempt = 1; attempt <= FINISH_TRIES; attempt++) {
     try {
-      await finishTap(id, fix);
+      await finishTap(ids, fix);
       return;
     } catch {
       if (attempt < FINISH_TRIES) {

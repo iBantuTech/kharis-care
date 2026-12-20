@@ -163,32 +163,38 @@ export async function saveTap(input: {
 // time there is no saved tap any more. Not through the gate: the tap is
 // already counted as waiting, before and after.
 // fix: null means "location unavailable".
-export async function finishTap(id: string, fix: Fix | null): Promise<void> {
+// ids: the taps of one tap ("Check in now" saves two), finished in one step,
+// so they get the same location or none is finished yet (CodeRabbit,
+// 2026-12-21).
+export async function finishTap(ids: readonly string[], fix: Fix | null): Promise<void> {
   try {
     await db.writeTransaction(async (tx) => {
-      const tap = await tx.getOptional<{ id: string }>('SELECT id FROM pending_events WHERE id = ?', [
-        id,
-      ]);
-      if (!tap) return;
-      await tx.execute(
-        `INSERT INTO visit_events
-           (id, agency_id, visit_id, membership_id, kind, occurred_at,
-            latitude, longitude, accuracy_m, location_unavailable)
-         SELECT id, agency_id, visit_id, membership_id, kind, occurred_at, ?, ?, ?, ?
-           FROM pending_events WHERE id = ?`,
-        [
-          // As exact as the server keeps them.
-          fix ? fix.latitude.toFixed(6) : null,
-          fix ? fix.longitude.toFixed(6) : null,
-          fix && fix.accuracy !== null ? fix.accuracy.toFixed(2) : null,
-          fix ? 0 : 1,
-          id,
-        ],
-      );
-      await tx.execute('DELETE FROM pending_events WHERE id = ?', [id]);
+      for (const id of ids) {
+        const tap = await tx.getOptional<{ id: string }>(
+          'SELECT id FROM pending_events WHERE id = ?',
+          [id],
+        );
+        if (!tap) continue;
+        await tx.execute(
+          `INSERT INTO visit_events
+             (id, agency_id, visit_id, membership_id, kind, occurred_at,
+              latitude, longitude, accuracy_m, location_unavailable)
+           SELECT id, agency_id, visit_id, membership_id, kind, occurred_at, ?, ?, ?, ?
+             FROM pending_events WHERE id = ?`,
+          [
+            // As exact as the server keeps them.
+            fix ? fix.latitude.toFixed(6) : null,
+            fix ? fix.longitude.toFixed(6) : null,
+            fix && fix.accuracy !== null ? fix.accuracy.toFixed(2) : null,
+            fix ? 0 : 1,
+            id,
+          ],
+        );
+        await tx.execute('DELETE FROM pending_events WHERE id = ?', [id]);
+      }
     });
   } finally {
-    waitingTaps.delete(id);
+    for (const id of ids) waitingTaps.delete(id);
   }
 }
 
@@ -198,7 +204,7 @@ export async function finishTap(id: string, fix: Fix | null): Promise<void> {
 export async function finishLeftoverTaps(): Promise<void> {
   const taps = await db.getAll<{ id: string }>('SELECT id FROM pending_events');
   for (const { id } of taps) {
-    if (!waitingTaps.has(id)) await finishTap(id, null);
+    if (!waitingTaps.has(id)) await finishTap([id], null);
   }
 }
 
@@ -407,11 +413,13 @@ export class RecordsWaitingError extends Error {
 // the upload queue, or (keepHeld: false) while any was not sent.
 export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promise<boolean> {
   await closeGate();
+  // First, even when the rest must stay: these times are never the only copy
+  // of anything (CodeRabbit, 2026-12-21).
+  await db.execute('DELETE FROM last_seen_near');
   const wouldBeLost = keepHeld ? await waitingUploadCount() : await onlyOnPhoneCount();
   if (wouldBeLost > 0) throw new RecordsWaitingError(wouldBeLost);
   // clearLocal: false leaves the tables that are only on this phone alone.
   await db.disconnectAndClear({ clearLocal: !keepHeld });
-  await db.execute('DELETE FROM last_seen_near');
   const row = await db.get<{ n: number }>(
     'SELECT (SELECT count(*) FROM held_notes) + (SELECT count(*) FROM held_events) AS n',
   );
