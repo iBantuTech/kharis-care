@@ -1,19 +1,21 @@
 // ===========================================================================
-// UPLOADING NOTES (Task 13b; the owner's rule, 2026-12-14): a note a carer
-// wrote is never dropped, and a refused note never looks uploaded.
+// UPLOADING (Task 13b; the owner's rule, 2026-12-14): a record a carer made
+// is never dropped, and a refused record never looks uploaded.
 //
-// Every note goes through the server's upload door, submit_probe_note. What
-// its answer means is decided in upload-result.ts. Then, for each result:
+// Two kinds of record, each with its own upload door on the server: notes
+// (submit_probe_note) and, since Task 17, check-ins and check-outs
+// (submit_visit_event). What an answer means is decided in upload-result.ts.
+// Then, for each result:
 //
-// - done: the note is filed. Finished.
+// - done: the record is filed. Finished.
 // - retry: throw, so PowerSync keeps the queue and sends again after a wait.
-// - held, not_sent: save a copy in held_notes (this phone only) FIRST, then
-//   let the note leave the queue. If the app dies in between, the note is
-//   sent again and the copy is simply written again.
+// - held, not_sent: save a copy in held_notes or held_events (this phone
+//   only) FIRST, then let the record leave the queue. If the app dies in
+//   between, it is sent again and the copy is simply written again.
 //
-// Never log a token, a session, a server message or a note's text here: the
-// result, the error code, the HTTP status and the error type only.
-// See mobile/docs/held-notes.md.
+// Never log a token, a session, a server message, a note's text, a visit or
+// a location here: the result, the error code, the HTTP status and the error
+// type only. See mobile/docs/held-notes.md and mobile/docs/visit-screens.md.
 // ===========================================================================
 
 import {
@@ -24,12 +26,10 @@ import {
   UpdateType,
 } from '@powersync/react-native';
 
-import { reportRejectedNote } from '@/lib/sentry';
+import { reportRejectedNote, reportRejectedVisitEvent } from '@/lib/sentry';
 import { supabase } from '@/lib/supabase';
 
 import { classifyUpload, type HeldReason } from './upload-result';
-
-const TABLE = 'sync_probe';
 
 function readPowerSyncUrl(): string {
   const url = process.env.EXPO_PUBLIC_POWERSYNC_URL;
@@ -105,7 +105,7 @@ async function untilAborted<T>(work: PromiseLike<T>, signal?: AbortSignal): Prom
   if (!signal) return work;
   let stop = () => {};
   const aborted = new Promise<never>((_, reject) => {
-    stop = () => reject(new Error('sync_probe upload stopped: time limit'));
+    stop = () => reject(new Error('upload stopped: time limit'));
     if (signal.aborted) stop();
     else signal.addEventListener('abort', stop);
   });
@@ -145,7 +145,95 @@ async function keepRejectedNote(
   });
 }
 
-// What happened to one note: stored now, already on the server, or rejected
+// Saves the phone's own copy of a rejected check-in or check-out. The
+// location is kept only when the server does not have the event: then this
+// phone has the only copy.
+async function keepRejectedEvent(
+  database: CommonPowerSyncDatabase,
+  userId: string,
+  entry: CrudEntry,
+  state: 'held' | 'not_sent',
+  reason: HeldReason | 'not_sent',
+): Promise<void> {
+  const data = entry.opData ?? {};
+  const location = state === 'not_sent' ? data : {};
+  await database.writeTransaction(async (tx) => {
+    await tx.execute('DELETE FROM held_events WHERE id = ?', [entry.id]);
+    await tx.execute(
+      `INSERT INTO held_events
+         (id, user_id, agency_id, membership_id, visit_id, kind, occurred_at,
+          latitude, longitude, accuracy_m, location_unavailable,
+          state, reason_code, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        entry.id,
+        userId,
+        data.agency_id ?? null,
+        data.membership_id ?? null,
+        data.visit_id ?? null,
+        data.kind ?? null,
+        data.occurred_at ?? null,
+        location.latitude ?? null,
+        location.longitude ?? null,
+        location.accuracy_m ?? null,
+        location.location_unavailable ?? null,
+        state,
+        reason,
+        new Date().toISOString(),
+      ],
+    );
+  });
+}
+
+// --- The two kinds of record ----------------------------------------------
+
+type RecordKind = {
+  // Sends one record through its upload door.
+  send: (entry: CrudEntry) => ReturnType<typeof supabase.rpc>;
+  // Keeps this phone's copy of a rejected one.
+  keepRejected: typeof keepRejectedNote;
+  // Tells us about the two reasons that need a look. Ids only.
+  report: typeof reportRejectedNote;
+};
+
+const RECORD_KINDS: Record<string, RecordKind | undefined> = {
+  sync_probe: {
+    // created_at is not sent: the server sets it.
+    send: (entry) =>
+      supabase.rpc('submit_probe_note', {
+        p_id: entry.id,
+        p_agency_id: entry.opData?.agency_id ?? null,
+        p_membership_id: entry.opData?.membership_id ?? null,
+        p_note: entry.opData?.note ?? null,
+        p_corrects: entry.opData?.corrects ?? null,
+        p_device_created_at: entry.opData?.device_created_at ?? null,
+      }),
+    keepRejected: keepRejectedNote,
+    report: reportRejectedNote,
+  },
+  visit_events: {
+    // received_at and late_entry are not sent: the server sets them. The
+    // numbers travel as text, exactly as saved; Postgres reads them.
+    send: (entry) =>
+      supabase.rpc('submit_visit_event', {
+        p_id: entry.id,
+        p_agency_id: entry.opData?.agency_id ?? null,
+        p_membership_id: entry.opData?.membership_id ?? null,
+        p_visit_id: entry.opData?.visit_id ?? null,
+        p_kind: entry.opData?.kind ?? null,
+        p_occurred_at: entry.opData?.occurred_at ?? null,
+        p_latitude: entry.opData?.latitude ?? null,
+        p_longitude: entry.opData?.longitude ?? null,
+        p_accuracy_m: entry.opData?.accuracy_m ?? null,
+        // Saved on the phone as 0 or 1.
+        p_location_unavailable: Number(entry.opData?.location_unavailable) === 1,
+      }),
+    keepRejected: keepRejectedEvent,
+    report: reportRejectedVisitEvent,
+  },
+};
+
+// What happened to one record: stored now, already on the server, or rejected
 // with a copy kept on this phone. Problems worth a retry throw instead.
 type UploadOutcome = 'stored' | 'duplicate' | 'rejected';
 
@@ -154,55 +242,48 @@ async function uploadEntry(
   entry: CrudEntry,
   signal?: AbortSignal,
 ): Promise<UploadOutcome> {
-  if (entry.table !== TABLE || entry.op !== UpdateType.PUT) {
-    // Cannot happen: the app only ever adds notes. Not a note, so there is
-    // nothing to keep; skipped so it cannot block the queue.
-    console.warn('sync_probe upload: skipped an entry that is not a new note');
+  const kind = RECORD_KINDS[entry.table];
+  if (!kind || entry.op !== UpdateType.PUT) {
+    // Cannot happen: the app only ever adds records of these two kinds. Not a
+    // record, so there is nothing to keep; skipped so it cannot block the queue.
+    console.warn(`${entry.table} upload: skipped an entry that is not a new record`);
     return 'rejected';
   }
 
-  // Whose note it is, for the rejected copy. Read before sending, so a
-  // refused note can always be kept.
+  // Whose record it is, for the rejected copy. Read before sending, so a
+  // refused record can always be kept.
   const { data: auth } = await untilAborted(supabase.auth.getSession(), signal);
   const userId = auth.session?.user.id;
-  if (!userId) throw new Error('sync_probe upload will retry: no session');
+  if (!userId) throw new Error(`${entry.table} upload will retry: no session`);
 
-  // created_at is not sent: the server sets it.
-  const request = supabase.rpc('submit_probe_note', {
-    p_id: entry.id,
-    p_agency_id: entry.opData?.agency_id ?? null,
-    p_membership_id: entry.opData?.membership_id ?? null,
-    p_note: entry.opData?.note ?? null,
-    p_corrects: entry.opData?.corrects ?? null,
-    p_device_created_at: entry.opData?.device_created_at ?? null,
-  });
-  // Cancelled at the time limit: this throws, and the note stays queued.
+  const request = kind.send(entry);
+  // Cancelled at the time limit: this throws, and the record stays queued.
   const response = await untilAborted(signal ? request.abortSignal(signal) : request, signal);
   const result = classifyUpload(response);
   const problem = describeProblem(response.error, response.status);
 
   if (result.kind === 'done') {
     if (__DEV__ && result.outcome === 'duplicate') {
-      console.log('DEV sync_probe: duplicate, already on the server, counted as done');
+      console.log(`DEV ${entry.table}: duplicate, already on the server, counted as done`);
     }
     return result.outcome;
   }
   if (result.kind === 'retry') {
     // Thrown errors make PowerSync retry; the queue is kept.
-    throw new Error(`sync_probe upload will retry: ${problem}`);
+    throw new Error(`${entry.table} upload will retry: ${problem}`);
   }
 
-  // Rejected: the copy first. If saving it fails, this throws and the note
+  // Rejected: the copy first. If saving it fails, this throws and the record
   // stays in the queue.
   const reason = result.kind === 'held' ? result.reason : 'not_sent';
-  await keepRejectedNote(database, userId, entry, result.kind, reason);
+  await kind.keepRejected(database, userId, entry, result.kind, reason);
   console.warn(
-    `sync_probe upload: ${result.kind}, reason ${reason}${result.known ? '' : ' (not recognised)'}, ${problem}`,
+    `${entry.table} upload: ${result.kind}, reason ${reason}${result.known ? '' : ' (not recognised)'}, ${problem}`,
   );
   // Every time, also when the copy was already there: the app may have died
   // before it could report. A repeat only adds an event to the same issue.
   if (reason === 'invalid_record' || reason === 'not_sent') {
-    reportRejectedNote(reason, { userId, agencyId: entry.opData?.agency_id });
+    kind.report(reason, { userId, agencyId: entry.opData?.agency_id });
   }
   return 'rejected';
 }
@@ -224,8 +305,8 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
     };
   }
 
-  // PowerSync calls this without a signal. sendWaitingNotes() passes one, to
-  // stop after its time limit; notes not sent by then stay in the queue.
+  // PowerSync calls this without a signal. sendWaitingRecords() passes one, to
+  // stop after its time limit; records not sent by then stay in the queue.
   async uploadData(database: CommonPowerSyncDatabase, signal?: AbortSignal): Promise<void> {
     let transaction = await database.getNextCrudTransaction();
     while (transaction) {
@@ -234,7 +315,7 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
         // Throws on a temporary problem: the whole transaction stays queued
         // and is retried. Entries that already got through come back as
         // "duplicate" or "already_held" on the retry, so nothing doubles.
-        if (signal?.aborted) throw new Error('sync_probe upload stopped: time limit');
+        if (signal?.aborted) throw new Error('upload stopped: time limit');
         const outcome = await uploadEntry(database, entry, signal);
         if (outcome !== 'stored') allStored = false;
       }

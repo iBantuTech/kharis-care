@@ -5,7 +5,7 @@
 // call Supabase from inside its event handler, so each event is handled
 // just after (setTimeout) and one at a time (a small queue).
 //
-// Notes that exist only on this phone are never deleted (the user's
+// Records that exist only on this phone are never deleted (the user's
 // decision, 2026-12-12). On sign-out, clearLocalData() clears nothing while
 // any wait in the upload queue; a rejected note that was not sent is kept
 // while the synced notes are cleared. Either way the identity copy stays.
@@ -28,6 +28,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
 
+import { CheckOutPrompt } from '@/components/check-out-prompt';
 import { SignIn } from '@/components/sign-in';
 import { clearIdentity, IdentityError, resolveIdentity } from '@/lib/identity';
 import {
@@ -196,6 +197,7 @@ function RootLayout() {
       {phase === 'signed_in' ? (
         <PowerSyncContext.Provider value={db}>
           <Stack screenOptions={{ headerShown: false }} />
+          <CheckOutPrompt />
         </PowerSyncContext.Provider>
       ) : phase === 'preparing' ? (
         <View
@@ -225,7 +227,7 @@ function ErrorFallback({ onRetry }: { onRetry: () => void }) {
   return (
     <View style={[styles.loading, { backgroundColor: dark ? '#000000' : '#ffffff' }]}>
       <Text style={[styles.loadingText, { color: dark ? '#f2f2f2' : '#111111' }]}>
-        Something went wrong. Notes already saved stay on this phone.
+        Something went wrong. Everything already saved is still on this phone.
       </Text>
       <Pressable
         accessibilityRole="button"

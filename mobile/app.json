@@ -13,6 +13,7 @@
     },
     "android": {
       "package": "tech.ibantu.khariscare",
+      "blockedPermissions": ["android.permission.ACCESS_BACKGROUND_LOCATION"],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -22,7 +23,7 @@
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "output": "server",
+      "output": "single",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -36,7 +37,17 @@
         }
       ],
       "expo-secure-store",
-      "expo-status-bar"
+      "expo-status-bar",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Kharis Care records where you are when you check in or out of a visit, while a visit is open in the app, and when you open the app while still checked in to a visit that has ended, to offer a check-out. It never uses your location in the background.",
+          "locationFullAccuracyPermission": "Your exact location shows that you checked in at the client's address.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false,
+          "motionUsagePermission": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

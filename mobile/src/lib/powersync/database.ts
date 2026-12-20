@@ -10,13 +10,18 @@
 // phone has the only copy. A 'held' one does not: the server has it.
 // When the app itself signs someone out, clearLocalData() still clears the
 // synced notes and keeps the rejected ones.
+// Check-ins and check-outs follow exactly the same rules (Task 17). One still
+// waiting for its location counts as waiting too.
 //
-// The save gate (after review, 2026-12-12): saveNote() is the only way to
-// add a note. Before the upload queue is counted for sign-out or clearing,
-// the gate is closed and any save in progress is allowed to finish, so no
-// note can be saved between the count and the sign-out or the clear.
+// The save gate (after review, 2026-12-12): saveNote() and saveTap() are the
+// only ways to add a record. Before the upload queue is counted for sign-out
+// or clearing, the gate is closed and any save in progress is allowed to
+// finish, so nothing can be saved between the count and the sign-out or the
+// clear.
 
 import { PowerSyncDatabase, SyncStreamConnectionMethod } from '@powersync/react-native';
+
+import type { EventKind, Fix } from '@/lib/visits/visit-rules';
 
 import { SupabaseConnector } from './connector';
 import { AppSchema } from './schema';
@@ -45,8 +50,24 @@ function waitForSavesInProgress(): Promise<void> {
 
 export class SavingClosedError extends Error {
   constructor() {
-    super('Notes cannot be added while signing out.');
+    super('Nothing can be added while signing out.');
     this.name = 'SavingClosedError';
+  }
+}
+
+// Runs one save, unless the gate is closed.
+async function saveThroughGate<T>(save: () => Promise<T>): Promise<T> {
+  if (gateClosed) throw new SavingClosedError();
+  savesInProgress++;
+  try {
+    return await save();
+  } finally {
+    savesInProgress--;
+    if (savesInProgress === 0) {
+      const waiters = onSavesSettled;
+      onSavesSettled = [];
+      waiters.forEach((resolve) => resolve());
+    }
   }
 }
 
@@ -60,22 +81,163 @@ export async function saveNote(input: {
   note: string;
   corrects?: string | null;
 }): Promise<void> {
-  if (gateClosed) throw new SavingClosedError();
-  savesInProgress++;
-  try {
-    await db.execute(
+  await saveThroughGate(() =>
+    db.execute(
       `INSERT INTO sync_probe (id, agency_id, membership_id, note, corrects, device_created_at)
        VALUES (uuid(), ?, ?, ?, ?, ?)`,
       [input.agencyId, input.membershipId, input.note, input.corrects ?? null, new Date().toISOString()],
-    );
+    ),
+  );
+}
+
+// --- Check-ins and check-outs (Task 17) -------------------------------------
+//
+// Two steps, because the location takes up to 20 seconds and an event can
+// never be changed once it exists:
+//   1. saveTap() at the tap: a row in pending_events, with the final id and
+//      time. From here on nothing is lost.
+//   2. finishTap() when the wait is over: the row becomes the event, once.
+// A tap whose wait was cut off (the app was closed) is finished without a
+// location by finishLeftoverTaps().
+
+// Taps whose location is being looked for right now, in this run of the app.
+const waitingTaps = new Set<string>();
+
+// Saves the tap and returns the id of each kind, in order. Returns null when
+// this visit already has one of these kinds on this phone (a double tap):
+// nothing is saved then. Two kinds ("Check in now" at a check-out) are saved
+// in one step: both or neither (CodeRabbit, 2026-12-20).
+// again: the carer was asked and wants to send another one (the owner's
+// decision, 2026-12-20). The server keeps the first that arrives and holds the
+// other for a manager. Even then not while the last tap is still being
+// finished: that would be a double tap.
+export async function saveTap(input: {
+  userId: string;
+  agencyId: string;
+  membershipId: string;
+  visitId: string;
+  kinds: EventKind[];
+  tappedAt: number;
+  again: boolean;
+}): Promise<string[] | null> {
+  return saveThroughGate(() =>
+    db.writeTransaction(async (tx) => {
+      for (const kind of input.kinds) {
+        const { unfinished, finished } = await tx.get<{ unfinished: number; finished: number }>(
+          `SELECT (SELECT count(*) FROM pending_events WHERE visit_id = ?1 AND kind = ?2 AND user_id = ?3)
+                    AS unfinished,
+                  (SELECT count(*) FROM held_events WHERE visit_id = ?1 AND kind = ?2 AND user_id = ?3)
+                + (SELECT count(*) FROM visit_events WHERE visit_id = ?1 AND kind = ?2) AS finished`,
+          [input.visitId, kind, input.userId],
+        );
+        if (unfinished > 0 || (finished > 0 && !input.again)) return null;
+      }
+      const ids: string[] = [];
+      for (const kind of input.kinds) {
+        const { id } = await tx.get<{ id: string }>('SELECT uuid() AS id');
+        // Before the row exists, so finishLeftoverTaps() never takes it.
+        waitingTaps.add(id);
+        ids.push(id);
+        await tx.execute(
+          `INSERT INTO pending_events
+             (id, user_id, agency_id, membership_id, visit_id, kind, occurred_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [
+            id,
+            input.userId,
+            input.agencyId,
+            input.membershipId,
+            input.visitId,
+            kind,
+            new Date(input.tappedAt).toISOString(),
+          ],
+        );
+      }
+      return ids;
+    }),
+  );
+}
+
+// Turns a saved tap into its event: both changes happen, or neither. PowerSync
+// then queues the event for upload. Doing it twice is harmless: the second
+// time there is no saved tap any more. Not through the gate: the tap is
+// already counted as waiting, before and after.
+// fix: null means "location unavailable".
+// ids: the taps of one tap ("Check in now" saves two), finished in one step,
+// so they get the same location or none is finished yet (CodeRabbit,
+// 2026-12-21).
+export async function finishTap(ids: readonly string[], fix: Fix | null): Promise<void> {
+  try {
+    await db.writeTransaction(async (tx) => {
+      for (const id of ids) {
+        const tap = await tx.getOptional<{ id: string }>(
+          'SELECT id FROM pending_events WHERE id = ?',
+          [id],
+        );
+        if (!tap) continue;
+        await tx.execute(
+          `INSERT INTO visit_events
+             (id, agency_id, visit_id, membership_id, kind, occurred_at,
+              latitude, longitude, accuracy_m, location_unavailable)
+           SELECT id, agency_id, visit_id, membership_id, kind, occurred_at, ?, ?, ?, ?
+             FROM pending_events WHERE id = ?`,
+          [
+            // As exact as the server keeps them.
+            fix ? fix.latitude.toFixed(6) : null,
+            fix ? fix.longitude.toFixed(6) : null,
+            fix && fix.accuracy !== null ? fix.accuracy.toFixed(2) : null,
+            fix ? 0 : 1,
+            id,
+          ],
+        );
+        await tx.execute('DELETE FROM pending_events WHERE id = ?', [id]);
+      }
+    });
   } finally {
-    savesInProgress--;
-    if (savesInProgress === 0) {
-      const waiters = onSavesSettled;
-      onSavesSettled = [];
-      waiters.forEach((resolve) => resolve());
-    }
+    for (const id of ids) waitingTaps.delete(id);
   }
+}
+
+// Finishes the taps of an earlier run of the app, without a location: where
+// the phone is now says nothing about where it was then. Taps still waiting
+// for their location in this run are left alone.
+export async function finishLeftoverTaps(): Promise<void> {
+  const taps = await db.getAll<{ id: string }>('SELECT id FROM pending_events');
+  for (const { id } of taps) {
+    if (!waitingTaps.has(id)) await finishTap([id], null);
+  }
+}
+
+async function pendingTapCount(): Promise<number> {
+  const row = await db.get<{ n: number }>('SELECT count(*) AS n FROM pending_events');
+  return row.n;
+}
+
+// --- Last seen near the client (Task 17) ------------------------------------
+// A time only, on this phone only. Nothing uploads it (Phase 2 will use it).
+
+export async function saveLastSeenNear(input: {
+  visitId: string;
+  userId: string;
+  seenAt: number;
+}): Promise<void> {
+  if (gateClosed) return;
+  await db.writeTransaction(async (tx) => {
+    await tx.execute('DELETE FROM last_seen_near WHERE id = ?', [input.visitId]);
+    await tx.execute('INSERT INTO last_seen_near (id, user_id, seen_at) VALUES (?, ?, ?)', [
+      input.visitId,
+      input.userId,
+      new Date(input.seenAt).toISOString(),
+    ]);
+  });
+}
+
+// Removes the marks of visits that have left the list.
+export async function keepLastSeenNearFor(visitIds: readonly string[]): Promise<void> {
+  await db.execute(
+    'DELETE FROM last_seen_near WHERE id NOT IN (SELECT value FROM json_each(?))',
+    [JSON.stringify(visitIds)],
+  );
 }
 
 // Closes the gate and lets saves in progress finish. Count after this.
@@ -98,6 +260,8 @@ async function closeGate(): Promise<void> {
 export async function startSync(): Promise<void> {
   gateClosed = false;
   signOutChosen = false;
+  // Never in the way of syncing: tried again at the next start.
+  await finishLeftoverTaps().catch(() => {});
   await db.connect(connector, { connectionMethod: SyncStreamConnectionMethod.WEB_SOCKET });
 }
 
@@ -108,10 +272,12 @@ export async function stopSync(): Promise<void> {
 
 // --- The upload queue -------------------------------------------------------
 
-// How many notes are still waiting to upload.
+// How many records are still waiting to upload. The taps are counted first: one
+// that becomes an event in between is then counted twice, never missed.
 export async function waitingUploadCount(): Promise<number> {
+  const taps = await pendingTapCount();
   const stats = await db.getUploadQueueStats();
-  return stats.count;
+  return taps + stats.count;
 }
 
 // The ids of the notes still in PowerSync's upload queue, and of the
@@ -126,6 +292,27 @@ export async function unfiledNoteIds(): Promise<{ queued: Set<string>; rejected:
      UNION ALL
      SELECT id, 1 AS rejected FROM held_notes`,
   );
+  return splitIds(rows);
+}
+
+// The same for check-ins and check-outs. A tap still waiting for its location
+// counts as queued.
+export async function unfiledEventIds(): Promise<{ queued: Set<string>; rejected: Set<string> }> {
+  const rows = await db.getAll<{ id: string | null; rejected: number }>(
+    `SELECT id, 0 AS rejected FROM pending_events
+     UNION ALL
+     SELECT json_extract(data, '$.id') AS id, 0 AS rejected
+       FROM ps_crud WHERE json_extract(data, '$.type') = 'visit_events'
+     UNION ALL
+     SELECT id, 1 AS rejected FROM held_events`,
+  );
+  return splitIds(rows);
+}
+
+function splitIds(rows: { id: string | null; rejected: number }[]): {
+  queued: Set<string>;
+  rejected: Set<string>;
+} {
   const queued = new Set<string>();
   const rejected = new Set<string>();
   for (const row of rows) {
@@ -134,19 +321,20 @@ export async function unfiledNoteIds(): Promise<{ queued: Set<string>; rejected:
   return { queued, rejected };
 }
 
-// The longest the app waits for sendWaitingNotes() (the owner's decision,
+// The longest the app waits for sendWaitingRecords() (the owner's decision,
 // 2026-12-16). React Native sets no network time limit of its own.
 const SEND_LIMIT_MS = 30_000;
 
-// Sends the waiting notes once, without starting sync (Task 13b). For a
-// deactivated user who opens the app again with unsent notes: the server's
-// upload door still takes them and holds them for a decision. Throws when
+// Sends the waiting records once, without starting sync (Task 13b). For a
+// deactivated user who opens the app again with unsent records: the server's
+// upload doors still take them and holds them for a decision. Throws when
 // something could not be sent in time; those notes stay in the queue.
 // After the limit the request in progress is cancelled, and this returns
 // only once the upload has stopped. If the server already had that note,
 // sending it again later is harmless.
 // Only call it while sync is not running.
-export async function sendWaitingNotes(): Promise<void> {
+export async function sendWaitingRecords(): Promise<void> {
+  await finishLeftoverTaps();
   if ((await waitingUploadCount()) === 0) return;
   const limit = new AbortController();
   const timer = setTimeout(() => limit.abort(), SEND_LIMIT_MS);
@@ -157,35 +345,39 @@ export async function sendWaitingNotes(): Promise<void> {
   }
 }
 
-// --- Rejected notes ------------------------------------------------------------
+// --- Rejected records ----------------------------------------------------------
 
-// How many rejected notes the server does not have.
+// How many rejected records the server does not have.
 async function notSentCount(): Promise<number> {
   const row = await db.get<{ n: number }>(
-    "SELECT count(*) AS n FROM held_notes WHERE state = 'not_sent'",
+    `SELECT (SELECT count(*) FROM held_notes WHERE state = 'not_sent')
+          + (SELECT count(*) FROM held_events WHERE state = 'not_sent') AS n`,
   );
   return row.n;
 }
 
-// How many notes exist only on this phone: waiting to upload, or not sent.
-// The queue is counted first: a note moving from one to the other is then
+// How many records exist only on this phone: waiting to upload, or not sent.
+// The queue is counted first: one moving from one to the other is then
 // counted twice, never missed.
 export async function onlyOnPhoneCount(): Promise<number> {
   return (await waitingUploadCount()) + (await notSentCount());
 }
 
-// When someone accepts a held note, the server's copy arrives through sync
-// with the same id (and created_at, which only the server sets). The
-// rejected copy is then no longer needed.
+// When someone accepts a held record, the server's copy arrives through sync
+// with the same id (and created_at or received_at, which only the server
+// sets). The rejected copy is then no longer needed.
 export async function removeAcceptedCopies(): Promise<void> {
   await db.execute(
     'DELETE FROM held_notes WHERE id IN (SELECT id FROM sync_probe WHERE created_at IS NOT NULL)',
+  );
+  await db.execute(
+    'DELETE FROM held_events WHERE id IN (SELECT id FROM visit_events WHERE received_at IS NOT NULL)',
   );
 }
 
 // --- Sign-out and clearing ----------------------------------------------------
 
-// Call before signing out. Returns how many notes exist only on this phone.
+// Call before signing out. Returns how many records exist only on this phone.
 // If any do, the gate opens again (sign-out must not go ahead); if none, it
 // stays closed until the next startSync().
 export async function prepareSignOut(): Promise<number> {
@@ -201,10 +393,10 @@ export function wasSignOutChosen(): boolean {
   return signOutChosen;
 }
 
-export class NotesWaitingError extends Error {
+export class RecordsWaitingError extends Error {
   constructor(count: number) {
-    super(`${count} note(s) exist only on this phone, so it cannot be cleared.`);
-    this.name = 'NotesWaitingError';
+    super(`${count} record(s) exist only on this phone, so it cannot be cleared.`);
+    this.name = 'RecordsWaitingError';
   }
 }
 
@@ -212,18 +404,24 @@ export class NotesWaitingError extends Error {
 // The gate stays closed either way: this only runs when nobody is signed in,
 // and startSync() reopens it.
 //
-// keepHeld: true keeps every rejected note, 'not_sent' ones included, so the
-// same user still sees them after signing in again; the synced notes are
-// cleared. Returns true when some were kept.
+// keepHeld: true keeps every rejected record, 'not_sent' ones included, so the
+// same user still sees them after signing in again; the synced data is
+// cleared. Returns true when some were kept. The "last seen near" times are
+// cleared every time.
 //
-// Refuses, and clears nothing, when a note would be lost: while any waits in
+// Refuses, and clears nothing, when a record would be lost: while any waits in
 // the upload queue, or (keepHeld: false) while any was not sent.
 export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promise<boolean> {
   await closeGate();
+  // First, even when the rest must stay: these times are never the only copy
+  // of anything (CodeRabbit, 2026-12-21).
+  await db.execute('DELETE FROM last_seen_near');
   const wouldBeLost = keepHeld ? await waitingUploadCount() : await onlyOnPhoneCount();
-  if (wouldBeLost > 0) throw new NotesWaitingError(wouldBeLost);
-  // clearLocal: false leaves the local-only table (held_notes) alone.
+  if (wouldBeLost > 0) throw new RecordsWaitingError(wouldBeLost);
+  // clearLocal: false leaves the tables that are only on this phone alone.
   await db.disconnectAndClear({ clearLocal: !keepHeld });
-  const row = await db.get<{ n: number }>('SELECT count(*) AS n FROM held_notes');
+  const row = await db.get<{ n: number }>(
+    'SELECT (SELECT count(*) FROM held_notes) + (SELECT count(*) FROM held_events) AS n',
+  );
   return row.n > 0;
 }

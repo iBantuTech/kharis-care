@@ -4,6 +4,8 @@ Status: built and demonstrated on a real phone (Samsung S9, Android 10) on 2026-
 
 Updated on 2026-12-16 (Task 13b): a note the server refuses is no longer dropped. It is shown as Rejected, with a reason. See [held-notes.md](held-notes.md).
 
+Updated on 2026-12-19 (Task 17): the app now opens on the carer's visits, and "My notes" exists only in development builds (the button "Open My notes" at the bottom of the list). Sign-in, identity and sync below still work this way, for check-ins too. The visit screens are in [visit-screens.md](visit-screens.md).
+
 ## 1. What it is
 
 The Task 9 probe proves that a note typed on a phone reaches Postgres and comes back, offline included, before any real care table exists. The app has two screens: sign-in, and "My notes". The table behind it, `sync_probe`, is throwaway and is dropped after G1. The wiring (session, identity, PowerSync connector, sync status) carries into the real carer app.
@@ -24,7 +26,7 @@ All in `mobile/src/`.
 | `lib/powersync/database.ts` | Opens the local database, starts and stops sync, saves notes (the only writer, behind the save gate), reads the upload queue, and clears the phone (refusing while notes exist only on this phone). |
 | `components/sign-in.tsx` | The sign-in screen: email, password, "Show password", plain error messages. |
 | `app/_layout.tsx` | The root. Reacts to sign-in and sign-out, runs the identity check, starts sync, shows the "Getting things ready…" and "Signing out…" screen. Decides whether held copies are kept or cleared at sign-out. |
-| `app/index.tsx` | "My notes": the sync status box, adding a note, the list with labels, the reason under a rejected note, sign-out. |
+| `components/notes-screen.tsx` (until Task 17: `app/index.tsx`) | "My notes": the sync status box, adding a note, the list with labels, the reason under a rejected note, sign-out. |
 
 The Expo starter screens and components were removed; nothing used them.
 
@@ -47,7 +49,7 @@ Each user receives **only their own notes**, even owners and managers. The datab
 **Unsent notes are never wiped:**
 - Sign-out is disabled while any note waits to upload, or was rejected and not sent (the phone has the only copy). The screen says why.
 - Clearing the phone refuses while such notes exist, whatever asks for it.
-- If a session ends by itself while such notes exist, the notes and the identity copy stay. Only the same user may sign in on that phone. Anyone else sees: "This phone holds notes from another user that have not reached the server. That user must sign in on this phone first, or speak to their manager."
+- If a session ends by itself while such notes exist, the notes and the identity copy stay. Only the same user may sign in on that phone. Anyone else sees: "This phone holds records from another user that have not reached the server. That user must sign in on this phone first, or speak to their manager."
 - Saving is paused (the save gate in `database.ts`) while the queue is counted for sign-out or clearing, so no note can be saved between the check and the clear.
 - Sign-out is for this phone only (`scope: 'local'`). Other devices with the same login stay signed in.
 

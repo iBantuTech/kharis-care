@@ -15,7 +15,7 @@ The rule is **IDs only**. A report may say *who* (the Supabase user id and the a
 | Sentry organisation | `ibantu-technologies`, EU region (data stored in Germany) |
 | Projects | `kharis-care-mobile` (React Native), `kharis-care-web` (Next.js) |
 | SDK | `@sentry/react-native` ~8.28.1 (the version Expo SDK 58 pins; newer exist, see section 8) |
-| Code | [src/lib/sentry.ts](../src/lib/sentry.ts) (all the rules), wired in [src/app/_layout.tsx](../src/app/_layout.tsx) (which also holds the error boundary, section 2) |
+| Code | [src/lib/sentry.ts](../src/lib/sentry.ts) (set-up and reports) and [src/lib/sentry-scrub.ts](../src/lib/sentry-scrub.ts) (what may leave the phone, and the masks; its own file since Task 17, tested in `tests/sentry-scrub.test.ts`), wired in [src/app/_layout.tsx](../src/app/_layout.tsx) (which also holds the error boundary, section 2) |
 | DSN (address the app sends to) | `EXPO_PUBLIC_SENTRY_DSN` in the gitignored `mobile/.env.local`; the name only is in `.env.example` |
 | Release name | `tech.ibantu.khariscare@<version>+<build>`, for example `@1.0.0+1` |
 | Environment | `development` in development builds, `production` in release builds |
@@ -24,7 +24,7 @@ The rule is **IDs only**. A report may say *who* (the Supabase user id and the a
 
 Scrubbing happens twice.
 
-**Layer 1, on the phone ([src/lib/sentry.ts](../src/lib/sentry.ts)).** Every JavaScript error report is rebuilt from an allowlist before it leaves the phone. Anything not on the list is dropped:
+**Layer 1, on the phone ([src/lib/sentry-scrub.ts](../src/lib/sentry-scrub.ts)).** Every JavaScript error report is rebuilt from an allowlist before it leaves the phone. Anything not on the list is dropped:
 
 - the error type, the masked message, the stack frames (file, function, line);
 - tags `app` (`mobile`), `screen` (the route pattern, such as `/`), `agency_id`;
@@ -40,7 +40,8 @@ Masks applied to every message, in order:
 3. `Bearer <anything>` becomes `Bearer [token]`; anything that looks like a JWT (`eyJ...`) becomes `[token]`.
 4. `access_token=`, `refresh_token=`, `apikey=`, `authorization=`, `password=` keep the name and lose the value: `[filtered]`.
 5. Email addresses become `[email]`; National Insurance style numbers become `[ni]`.
-6. Any other run of 32 or more letters and digits (looks like a key) becomes `[token]`; uuids are kept, because they are our ids.
+6. Since Task 17, for the visit screens: links for the maps app become `[map link]`; values named latitude, longitude or accuracy become `[filtered]`; numbers with four or more decimals become `[position]`; dates become `[date]` (one could be a date of birth); UK postcodes become `[postcode]`.
+7. Any other run of 32 or more letters and digits (looks like a key) becomes `[token]`; uuids are kept, because they are our ids.
 
 Texts are cut at 300 characters. At most 30 breadcrumbs.
 
@@ -50,9 +51,11 @@ Also switched off: screenshots, view hierarchy, session tracking (release health
 
 **Native crashes bypass layer 1.** A crash in Android's own code (not JavaScript) is written by Sentry's Android library, not by our JavaScript, so `beforeSend` never sees it. It still carries our user id and agency id (they are copied to the native side) and it is scrubbed by layer 2. Native crash reporting is on by the owner's decision (13 Dec 2026), because hearing about crashes matters more than the small extra risk.
 
-**Errors while the screen is being drawn.** React Native sends these straight past Sentry's normal catcher, so without help they would be missed (CodeRabbit found this; fixed in review). The root screen is wrapped in Sentry's error boundary (`Sentry.withErrorBoundary` in [src/app/_layout.tsx](../src/app/_layout.tsx)). It reports the error and shows "Something went wrong. Notes already saved stay on this phone." with a **Try again** button that draws the app again. `Sentry.wrap` around it only adds Sentry's touch and profiling helpers; it is not an error boundary in this SDK version. The fallback also hides the splash screen, in case the very first screen throws at start-up (not tested on the phone; it cannot easily be recreated). The sign-in queue is shared by every copy of the root screen, so the copy drawn by **Try again** waits for any work the crashed copy left running (tested 14 Dec 2026: the notes came back and a new note uploaded).
+**Errors while the screen is being drawn.** React Native sends these straight past Sentry's normal catcher, so without help they would be missed (CodeRabbit found this; fixed in review). The root screen is wrapped in Sentry's error boundary (`Sentry.withErrorBoundary` in [src/app/_layout.tsx](../src/app/_layout.tsx)). It reports the error and shows "Something went wrong. Everything already saved is still on this phone." with a **Try again** button that draws the app again. `Sentry.wrap` around it only adds Sentry's touch and profiling helpers; it is not an error boundary in this SDK version. The fallback also hides the splash screen, in case the very first screen throws at start-up (not tested on the phone; it cannot easily be recreated). The sign-in queue is shared by every copy of the root screen, so the copy drawn by **Try again** waits for any work the crashed copy left running (tested 14 Dec 2026: the notes came back and a new note uploaded).
 
 **Rejected notes (Task 13b, 16 Dec 2026).** The app also reports two kinds of rejected note, as a fixed text: "Rejected note: invalid_record" (probably a bug in the app) and "Rejected note: not_sent" (the only copy of a note is on one phone). Same rule as everything else: ids only, never the note's text or id. Each reason is its own Sentry issue, so one cannot hide the other's first email. See [held-notes.md](held-notes.md), section 6.
+
+**Rejected check-ins and check-outs (Task 17)** are reported the same way: "Rejected visit event: invalid_record" and "Rejected visit event: not_sent". Never the visit, the time or the place.
 
 **Never block care.** If the DSN is missing, or its host is not the EU one, Sentry simply stays off and the app works normally. Apart from the fallback screen above (which replaces a blank or frozen screen), Sentry never shows anything to the user, and the code never logs to the console.
 
@@ -148,6 +151,6 @@ The DSN is not a password: it can only **send** reports, it cannot read anything
 - **Email subject** shows the issue number and title, not the level; the level (`error`, `fatal`) is in the body.
 - **npm audit**: 6 moderate findings in `mobile`, all build-time tools that never ship in the app: the 3 already accepted (`minimatch` via Expo) and 3 new ones (`glob` via `@sentry/bundler-plugins`, pulled in by the Sentry SDK). Accepted on 13 Dec 2026. **Never run `npm audit fix --force`**: it would downgrade Sentry and Expo. `@sentry/cli`'s install script was not run (only needed for source maps).
 - **Package updates waiting** (for a planner task): `@sentry/react-native` is at the Expo pin ~8.28.1 (8.39.0 exists), and Expo reports other patch updates. Re-check with `npx expo install --check` first.
-- **Masks are copied** in [web/lib/sentry-scrub.ts](../../web/lib/sentry-scrub.ts). A change to one must be made in the other, and in the dashboard rules (section 3).
+- **Masks are copied** in [web/lib/sentry-scrub.ts](../../web/lib/sentry-scrub.ts). A change to one must be made in the other, and in the dashboard rules (section 3). **Open:** the five visit masks of Task 17 (section 2, mask 6) are only on the phone so far. The web app and the dashboard do not have them, and a native crash passes only the dashboard rules.
 - **While the fallback screen shows, nothing listens for sign-in changes.** A sign-out in that window is picked up only after **Try again**, and reports in that window still carry the ids of the person on that phone. Accepted: fixing it needs a listener outside React. Such a sign-out also delays the local clean-up (stop sync, clear local data and the cached identity): **Try again**, or the next app start, finds no session and takes the normal sign-out path. As at any sign-out, sync stops, but if notes are still waiting to upload, the clean-up stops there: the notes and the cached identity stay on the phone (the owner's decision of 12 Dec 2026), and only the same user can sign in again. No access risk: the notes screens are hidden, and PowerSync gets no credentials without a session.
 - **The long-key mask is copied only in part** (rule 13). It covers the error text and the message, not every field: Sentry's own long ids (event and trace ids, native build ids) are deliberately not scanned, so native crash handling keeps working. A key with a hyphen in it splits into shorter pieces and still escapes the dashboard rule.
