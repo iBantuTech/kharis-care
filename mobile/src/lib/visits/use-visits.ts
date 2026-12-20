@@ -192,7 +192,11 @@ export function useVisitData(identity: Identity | null, now: number): VisitData 
       all.push(event);
       if (row.visit_id) byVisit.set(row.visit_id, [...(byVisit.get(row.visit_id) ?? []), event]);
     }
-    const inOrder = (a: VisitEvent, b: VisitEvent) => (a.occurredAt ?? 0) - (b.occurredAt ?? 0);
+    // Same time ("Check in now" at a check-out saves both at once): the
+    // check-in first.
+    const inOrder = (a: VisitEvent, b: VisitEvent) =>
+      (a.occurredAt ?? 0) - (b.occurredAt ?? 0) ||
+      (a.kind === b.kind ? 0 : a.kind === 'check_in' ? -1 : 1);
 
     const visits = visitRows.data
       .map((row) => {

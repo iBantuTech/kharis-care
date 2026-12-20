@@ -5,7 +5,7 @@
 // afterwards, by itself, for at most 20 seconds. Nothing here waits for the
 // network, and no missing location ever stops the carer.
 
-import type { Identity } from '@/lib/identity';
+import { getCachedIdentity, type Identity } from '@/lib/identity';
 import { finishTap, saveLastSeenNear, saveTap } from '@/lib/powersync/database';
 
 import { LOCATION_CHECK_EVERY_MS } from './constants.ts';
@@ -83,6 +83,12 @@ export async function markIfNear(
   userId: string,
 ): Promise<void> {
   if (!fix || !client || !isNear(fix, client)) return;
+  // A look started before a sign-out can end after the next sign-in: write
+  // only for the person signed in now (CodeRabbit, 2026-12-20). Read from the
+  // identity saved on this phone, never from the network, so it also works
+  // offline when the sign-in token has run out.
+  const signedIn = await getCachedIdentity().catch(() => null);
+  if (signedIn?.userId !== userId) return;
   await saveLastSeenNear({ visitId, userId, seenAt: fix.takenAt }).catch(() => {
     // Only a help for later. Never in the way.
   });

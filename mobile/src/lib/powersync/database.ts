@@ -23,8 +23,6 @@ import { PowerSyncDatabase, SyncStreamConnectionMethod } from '@powersync/react-
 
 import type { EventKind, Fix } from '@/lib/visits/visit-rules';
 
-import { supabase } from '@/lib/supabase';
-
 import { SupabaseConnector } from './connector';
 import { AppSchema } from './schema';
 
@@ -218,11 +216,6 @@ export async function saveLastSeenNear(input: {
   seenAt: number;
 }): Promise<void> {
   if (gateClosed) return;
-  // A look started before a sign-out can end after the next sign-in: write
-  // only for the person who is signed in now (CodeRabbit, 2026-12-20). The
-  // saved session is read from the phone, so this works offline.
-  const { data } = await supabase.auth.getSession();
-  if (data.session?.user.id !== input.userId) return;
   await db.writeTransaction(async (tx) => {
     await tx.execute('DELETE FROM last_seen_near WHERE id = ?', [input.visitId]);
     await tx.execute('INSERT INTO last_seen_near (id, user_id, seen_at) VALUES (?, ?, ?)', [
