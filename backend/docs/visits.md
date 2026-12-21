@@ -2,7 +2,7 @@
 
 Status: designed by the user and the planner for Task 16 (the plan) and Task 16b (visit events); decisions confirmed by the user on 2026-12-18. This is the source of truth for visits. Do not change a rule here without the user's agreement.
 
-Built in migration 22 (`20261217223255_visits.sql`: the table), migration 23 (`20261217224737_visit_functions.sql`: the functions and erasure) migration 24 (`20261217230103_publish_visits.sql`: publishes visits) and migration 25 (`20261217234846_carer_client_details.sql`: the narrow copy of client details for phones, added in review). Task 16b added migration 26 (`20261218110607_visit_events.sql`: the events table), migration 27 (`20261218111736_submit_visit_event.sql`: the upload door and the held shelf), migration 28 (`20261218113949_visit_event_rules.sql`: cancelling and erasing) and migration 29 (`20261218120043_publish_visit_events.sql`). Task 18 changed `add_visit` (migration 31), the held limit of the upload door (migration 32), and `cancel_visit` and the erasure (migration 33). Task 18b added migration 35 (`20261221205247_visit_notes.sql`: the extras table, and a new unique key on `visit_events`), migration 36 (`20261221210407_visit_note_doors.sql`: the event door with three optional values), migration 37 (`20261221210903_visit_note_erasure.sql`: the erasure) and migration 38 (`20261221213440_publish_visit_notes.sql`: publishes `visit_notes`). Sync config: `backend/powersync/sync-rules.yaml`.
+Built in migration 22 (`20261217223255_visits.sql`: the table), migration 23 (`20261217224737_visit_functions.sql`: the functions and erasure) migration 24 (`20261217230103_publish_visits.sql`: publishes visits) and migration 25 (`20261217234846_carer_client_details.sql`: the narrow copy of client details for phones, added in review). Task 16b added migration 26 (`20261218110607_visit_events.sql`: the events table), migration 27 (`20261218111736_submit_visit_event.sql`: the upload door and the held shelf), migration 28 (`20261218113949_visit_event_rules.sql`: cancelling and erasing) and migration 29 (`20261218120043_publish_visit_events.sql`). Task 18 changed `add_visit` (migration 31), the held limit of the upload door (migration 32), and `cancel_visit` and the erasure (migration 33). Task 18b added migration 35 (`20261221205247_visit_notes.sql`: the extras table, and a new unique key on `visit_events`), migration 36 (`20261221210407_visit_note_doors.sql`: the note door, accept and dismiss), migration 37 (`20261221210903_visit_note_erasure.sql`: the erasure, and the event door with three optional values, swapped and reopened in one transaction) and migration 38 (`20261221213440_publish_visit_notes.sql`: publishes `visit_notes`). Sync config: `backend/powersync/sync-rules.yaml`.
 
 ## Purpose
 
@@ -87,9 +87,9 @@ submit_visit_event(
   p_kind text, p_occurred_at timestamptz,
   p_latitude numeric, p_longitude numeric, p_accuracy_m numeric,
   p_location_unavailable boolean,
-  p_device_id uuid default null,       -- new in migration 36
-  p_location_reason text default null, -- new in migration 36
-  p_is_mock boolean default null       -- new in migration 36
+  p_device_id uuid default null,       -- new in migration 37
+  p_location_reason text default null, -- new in migration 37
+  p_is_mock boolean default null       -- new in migration 37
 ) returns jsonb
 ```
 
