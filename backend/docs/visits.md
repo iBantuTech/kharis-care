@@ -306,7 +306,9 @@ commit;
 
 For a cancellation, use `select public.cancel_visit('<visit id>', 'client_cancelled');` in place of the `add_visit` line. The same block runs `add_member` and `add_client`.
 
-## Hosted setup (the owner does this, after the pull request is merged)
+## Hosted setup for Task 16b (done on 18 December 2026)
+
+**For the next push, do not follow these steps.** Use "Hosted setup" in [care-tasks.md](care-tasks.md): migrations 30 to 34, then access to the two task tables, then the streams. The current `sync-rules.yaml` also reads those tables, so deploying it before that access is given fails. The steps below are kept as the record of Task 16b.
 
 In this order. Deploying the streams first fails, because PowerSync cannot find the table. Tables from Task 16 are already set up.
 
