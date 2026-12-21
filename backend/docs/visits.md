@@ -372,7 +372,7 @@ commit;
 
 ### Before the check
 
-This is the check for visits and events; the one for tasks and answers is in [care-tasks.md](care-tasks.md). Test Client B1 (Agency B) was erased from hosted in the Task 17 tests: use another fake client of Agency B for Carer B. The recorded runs below name what was there at the time.
+This is the check for visits and events; the one for tasks and answers is in [care-tasks.md](care-tasks.md). Test Client B1 (Agency B) was erased from hosted in the Task 17 tests, so step 2 sets up a new client and visit for Carer B. The recorded runs below name what was there at the time.
 
 1. As Owner A, reactivate Carer 2 A (deactivated at the end of the Task 16 proof).
 2. As Owner A, add a second fake client. It prints the new client id:
@@ -386,6 +386,7 @@ This is the check for visits and events; the one for tasks and answers is in [ca
    Then make sure of these visits, all **not cancelled and with no event** (use `add_visit` as Owner A):
    - Carer A: one with Test Client A1, and **exactly one** with Test Client A2.
    - Carer 2 A: one with Test Client A1.
+   - Carer B, **as the owner of Agency B**: one with a fake client of Agency B. If there is no such client, add one first with `add_client`. Without this visit Carer B receives no client at all.
 3. List what is really there. **These numbers are the expected answers;** do not trust old notes:
 
    ```sql
