@@ -103,7 +103,7 @@ The only way a phone can send an event. Signed-in users only. It answers like `s
 | `invalid_record` | A missing visit id, unknown kind, bad time, bad location, or an id used by someone else's event. A bug in our app. | Something in this record was not right. Your manager will decide. |
 
 - **One code for "not yours" and "not found",** another agency's visit included, so the answer does not say whether a visit exists. Another agency's visit can never be told from an unknown one. One small gap remains inside an agency: see "Known gaps".
-- **An event with no known visit is held without its location** (decided by the user on 2026-12-18). There is no client to link it to, so an erasure could never find it, and it may be an erased client's home. Who, when and which visit are kept, with `location_removed: true`. It can only be dismissed.
+- **An event with no known visit is held without its location** (decided by the user on 2026-12-18). There is no client to link it to, so an erasure could never find it, and it may be an erased client's home. Who, when and which visit are kept, with `location_removed: true`. Since migration 32 a `kind` that is not one of our two codes is left out for the same reason, with `text_removed: true`. It can only be dismissed.
 
 ### The order of the checks
 
@@ -469,7 +469,8 @@ Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
 ## Known gaps
 
 - **A held event shows whether its location was removed.** Someone who already knows the id of a colleague's visit, in their own agency, could tell from their own held record that the visit exists. Ids are random, and the record no longer shows the client. The content stays readable because managers need it to decide.
-- **A check-in made by mistake cannot be undone,** nor can a mistaken answer to a task, and its visit can no longer be cancelled. Corrections come in Phase 2; they need a design, because a visit takes only one check-in and one check-out today.
+- **A check-in made by mistake cannot be undone,** and its visit can no longer be cancelled. Corrections of check-ins and check-outs come in Phase 2; they need a design, because a visit takes only one of each today.
+- **A mistaken answer to a task can be corrected** by its author, with a new answer. The first answer stays recorded and still stops the visit from being cancelled, as the correction does. See [care-tasks.md](care-tasks.md).
 - **Races are not tested.** Two connections at once are needed. The two-connection script must cover: a check-in against `cancel_visit`, against `erase_client` and against `accept_held_record`; a carer deactivated or promoted while sending; `add_visit` and `cancel_visit` against each other. The races with tasks and answers are listed in [care-tasks.md](care-tasks.md).
 - **Flags for Phase 2 (nothing shows these yet):** a check-out without a check-in, an event on a cancelled visit, a late entry, and a phone clock far from `received_at`.
 - **Someone with nobody above them** (the owner) cannot have their own held events decided; see [held-records.md](held-records.md).
@@ -490,7 +491,7 @@ Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
 - `visits_isolation_test.sql` (2): both functions refuse to run outside READ COMMITTED.
 - `carer_client_details_test.sql` (24): the copy's protection, that it follows its client on every path, the guard, no API read for anyone, erasure, and the keys.
 - `visit_events_test.sql` (52): the events table's protection, links and checks, the append-only guard, and who sees what.
-- `visit_event_upload_test.sql` (105): the upload door, every reason code and error, accept, dismiss, who may decide, a visit of another branch, and the hidden client link.
+- `visit_event_upload_test.sql` (106): the upload door, every reason code and error, accept, dismiss, who may decide, a visit of another branch, and the hidden client link.
 - `visit_events_isolation_test.sql` (1): the door refuses to run outside READ COMMITTED.
 - `visit_event_rules_test.sql` (30): a started visit cannot be cancelled, erasure with events, and a phone that sends afterwards.
 - The tests for tasks, `add_visit` copying them and answers blocking a cancel are listed in [care-tasks.md](care-tasks.md).

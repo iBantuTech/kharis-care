@@ -168,6 +168,8 @@ The only way a phone can send an answer. Signed-in users only. It gives the same
 
 **`invalid_record` means one of these:** no visit or task id; an unknown outcome or reason; "not done" without a reason, or "done" with one; no real time; an id that is already someone else's answer; a task that is not on that visit; a correction of nothing, of itself, of another task or of someone else's answer.
 
+**When the visit is not known, only our own codes are kept.** An `outcome` or `reason` that is not one of the codes above is left out of the held record, which then says `text_removed: true`. There is no client to link it to, so an erasure could never find words about them. The ids, the time and every known code stay. With a known visit the answer is kept exactly as sent, and an erasure empties it. (Added after review, 2026-12-21.)
+
 **The order of the checks:** the errors; already filed or held; the author's access; missing or wrong content; the visit; the id; the task; the correction. The locks are the same, in the same order, as for `submit_visit_event`.
 
 **Accept and dismiss** work as for visit events, the rule for another branch's visit included. One extra message: "Accept the result it corrects first".
@@ -325,7 +327,6 @@ Not run yet.
 - **Deciding many held answers one by one.** A deactivated carer's day can be 80 records. Managers need an "accept all" in Phase 2.
 - **A dismissed answer stays dismissed.** If a correction of it is held too, that correction can only be dismissed.
 - **Nobody is told when tasks change.** No alert reaches the carer, and the phone sees the change only with signal.
-- **A held answer with an unknown visit** is never touched by an erasure. The app sends only codes, so nothing personal is in it; a changed app could put other words in `outcome` or `reason`.
 - **No order rule for time:** an answer for a visit in the future, or long after it, is stored. No screen flags it yet.
 - **Races are not tested.** Two connections at once are needed. The two-connection script must add: an answer against `cancel_visit`, `erase_client`, `retire_client_task`, `withdraw_visit_task` and `accept_held_record`; `add_client_task` against `add_visit` and against a check-out; a carer deactivated or promoted while sending; two members sending the same id at once.
 
@@ -333,7 +334,7 @@ Not run yet.
 
 - `care_tasks_test.sql` (94): the three tables' protection, links and checks, the guards, and who sees what.
 - `care_task_functions_test.sql` (62): the managers' functions and `add_visit`: who may call them, every refusal, which visits change, and the audit events (K03: never a label).
-- `task_result_upload_test.sql` (67): the upload door, corrections and the current answer, every reason code and error, the limit of 500, accept, dismiss, and who may decide.
+- `task_result_upload_test.sql` (69): the upload door, corrections and the current answer, every reason code and error, the limit of 500, accept, dismiss, and who may decide.
 - `task_result_rules_test.sql` (29): cancelling, erasing, and a phone that sends afterwards.
 - `care_tasks_isolation_test.sql` (5): the five new functions refuse to run outside READ COMMITTED.
 - `sync_guard_test.sql` S04, S07, S12 and S13, and `sync_probe_test.sql` B01: what is published, and that `client_tasks` never is.

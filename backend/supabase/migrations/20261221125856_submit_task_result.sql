@@ -13,7 +13,8 @@
 --   public.submit_visit_event   the held limit is 500 per author, not 100 (the
 --     owner, 2026-12-21: a day is about 80 records, and a deactivated carer
 --     may have been offline for days). The throwaway submit_probe_note stays
---     at 100. All kinds of held record count together.
+--     at 100. All kinds of held record count together. And with no known
+--     client, a kind that is not one of our codes is not kept (see part 3).
 --   public.accept_held_record   one more branch, for task results.
 -- dismiss_held_record needs no change: it never looks at the kind of record.
 --
@@ -234,6 +235,19 @@ begin
     raise exception 'Too many records are waiting for a decision; this one will be sent again later';
   end if;
 
+  -- With no known visit there is no client to link to, so an erasure could
+  -- never find words about them. The app sends only codes; anything else in
+  -- these two fields is left out. Known codes, ids and the time stay.
+  if v_client_id is null then
+    if p_outcome not in ('done', 'not_done') then
+      v_payload := (v_payload - 'outcome') || jsonb_build_object('text_removed', true);
+    end if;
+    if p_reason not in ('client_declined', 'client_unwell', 'client_unavailable',
+                        'not_needed_today', 'could_not_complete', 'other') then
+      v_payload := (v_payload - 'reason') || jsonb_build_object('text_removed', true);
+    end if;
+  end if;
+
   -- The author lock rules out a repeat by this author, so a conflict here is
   -- another member's record that took the same id at the same moment.
   insert into public.held_records
@@ -435,6 +449,10 @@ begin
      and (p_latitude is not null or p_longitude is not null or p_accuracy_m is not null) then
     v_payload := (v_payload - 'latitude' - 'longitude' - 'accuracy_m')
                  || jsonb_build_object('location_removed', true);
+  end if;
+  -- For the same reason a kind that is not one of our codes is left out.
+  if v_client_id is null and p_kind not in ('check_in', 'check_out') then
+    v_payload := (v_payload - 'kind') || jsonb_build_object('text_removed', true);
   end if;
 
   -- The author lock rules out a repeat by this author, so a conflict here is

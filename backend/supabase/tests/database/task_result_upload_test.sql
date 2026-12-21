@@ -5,7 +5,7 @@
 -- Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(67);
+select plan(69);
 
 -- The door is opened by migration 33; this keeps the test independent of it.
 grant execute on function public.submit_task_result(uuid, uuid, uuid, uuid, uuid, text, text, uuid, timestamptz)
@@ -287,7 +287,7 @@ select is(
 select is(pg_temp.current_answer('kv1', 't1'), 'not_done/other',
   'C06 and the newest one is the current answer');
 
--- ===== H01-H16: held =====
+-- ===== H01-H18: held =====
 select is(pg_temp.sub('c1', 'h1', 'c2v1'), 'ok:held/visit_not_assigned',
   'H01 a colleague''s visit: held');
 select is(pg_temp.sub('c1', 'h2', 'no-such-visit'), 'ok:held/visit_not_assigned',
@@ -363,6 +363,23 @@ select is(
     format('select client_id::text from public.held_records where record_id = %L', pg_temp.u('h1'))),
   'error:permission denied for table held_records',
   'H16 the author cannot read whose visit it was');
+-- With no known visit there is no client to link to, so an erasure could never
+-- find words about them: only our own codes are kept.
+select is(
+  pg_temp.sub('c1', 'h17-text', 'no-such-visit', 't1',
+              '{"outcome": "Fake words", "reason": "More fake words"}') || ', ' ||
+  pg_temp.sub('c1', 'h17-codes', 'no-such-visit', 't1', pg_temp.nd('client_unwell')),
+  'ok:held/invalid_record, ok:held/visit_not_assigned',
+  'H17 an unknown visit: held, with words or with codes');
+select is(
+  (select jsonb_object_agg(n, h.payload)
+     from unnest(array['h17-text', 'h17-codes']) n
+     join public.held_records h on h.id = pg_temp.hid(n) and h.client_id is null),
+  jsonb_build_object(
+    'h17-text', (pg_temp.sent('c1', 'h17-text', 'no-such-visit') - 'outcome' - 'reason')
+                || '{"text_removed": true}'::jsonb,
+    'h17-codes', pg_temp.sent('c1', 'h17-codes', 'no-such-visit', 't1', pg_temp.nd('client_unwell'))),
+  'H18 the words are left out and marked; the codes, ids and time are kept as sent');
 
 -- ===== T01-T13: refused with an error (the phone keeps its copy) =====
 select is(pg_temp.sub('c1', 't-member', 'c1v1', 't1', jsonb_build_object('membership_id', pg_temp.mid('c2'))),

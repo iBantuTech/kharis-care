@@ -5,7 +5,7 @@
 -- Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(105);
+select plan(106);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -321,7 +321,7 @@ select is(pg_temp.filed('h-second') || ' filed, ' || pg_temp.shelved('h-second')
   '0 filed, 1 held',
   'D05 it is on the shelf once and not filed');
 
--- ===== H01-H25: held =====
+-- ===== H01-H26: held =====
 select is((select e.id from public.visit_events e
             where e.visit_id = pg_temp.u('c1v1') and e.kind = 'check_in'),
   pg_temp.u('s-in'),
@@ -415,6 +415,14 @@ select is(
     'details', jsonb_build_object('reason_code', 'already_recorded', 'target_table', 'visit_events',
                                   'record_id', pg_temp.u('h-second')))),
   'H25 holding writes one audit event with ids and codes only');
+-- Since migration 32: words in the kind of an event with no known visit.
+do $$ begin perform pg_temp.sub('c1', 'h-words', 'no-such-visit', 'Fake words'); end $$;
+select is(
+  (select h.payload from public.held_records h
+    where h.id = pg_temp.hid('h-words') and h.client_id is null),
+  (pg_temp.sent('c1', 'h-words', 'no-such-visit') - 'kind' - 'latitude' - 'longitude' - 'accuracy_m')
+    || '{"location_removed": true, "text_removed": true}'::jsonb,
+  'H26 an unknown visit: words in the kind are left out and marked, like the location');
 
 -- ===== T01-T13: errors (the phone keeps its copy) =====
 select is(pg_temp.sub('c1', 't-member', 'c2v2', 'check_in',

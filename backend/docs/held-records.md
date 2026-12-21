@@ -25,7 +25,7 @@ Three places take part:
 | `membership_id` | The author: the member whose phone sent the record. |
 | `target_table` | Which kind of record it is: `sync_probe`, `visit_events` or `visit_task_results`. |
 | `record_id` | The record's own id, made on the phone. |
-| `payload` | The record exactly as the phone sent it (a JSON object, at most 4,096 bytes). One exception: a visit event with no known visit is kept without its location (below). Emptied only by erasure. |
+| `payload` | The record exactly as the phone sent it (a JSON object, at most 4,096 bytes). One exception: when the visit is not known, a visit event is kept without its location, and any text that is not one of our codes is left out (below). Emptied only by erasure. |
 | `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event or a task answer: the visit's client, whenever the visit is known. **Signed-in users cannot read this column** (migration 27): an author could otherwise learn the client of a colleague's visit. |
 | `reason_code` | Why it was held (below). |
 | `status` | `held`, `accepted` or `dismissed`. Starts as `held`. |
@@ -119,7 +119,7 @@ What differs from the probe's door:
 
 - **The fence comes before the content check.** For an active non-carer the agency lock is taken early, because the client and the visit are locked next and the agency lock must come before any row lock.
 - **It locks the visit's client, then the visit,** so an event cannot slip past an erasure or a cancellation that runs at the same moment.
-- **An event with no known visit is held without its location** (decided by the owner on 2026-12-18). It has no client to link to, so an erasure could never find the location, which may be an erased client's home. The payload then says `location_removed: true`; who, when and which visit stay.
+- **An event with no known visit is held without its location** (decided by the owner on 2026-12-18). It has no client to link to, so an erasure could never find the location, which may be an erased client's home. The payload then says `location_removed: true`; who, when and which visit stay. Since migration 32 a `kind` that is not `check_in` or `check_out` is left out too, and the payload says `text_removed: true`.
 - **There is no direct way in and no fence trigger.** Nobody has the right to insert into `visit_events`, so the door itself is the fence.
 
 ## The door for task answers: `public.submit_task_result`
@@ -129,7 +129,7 @@ Built in migration 32. It works like the door for visit events: the same four re
 What differs from the door for visit events:
 
 - **There is no `already_recorded`.** A task can have several answers; which one counts is in [care-tasks.md](care-tasks.md).
-- **An answer with no known visit is kept whole.** The app sends only ids, codes and a time, so there is no location to leave out.
+- **An answer with no known visit keeps its ids, its time and our own codes.** An `outcome` or `reason` that is not one of our codes is left out, and the payload says `text_removed: true`. The server does this itself, whatever app sent it.
 
 ## Locks
 
@@ -262,7 +262,7 @@ An erased record can still be dismissed, but not with a note ("This record's con
 - **A correction whose original was dismissed** can only be dismissed too.
 - **Two members sending the same record id at the same moment** is also for that script. `submit_visit_event` and `submit_task_result` then answer "This record id is already in use"; `submit_probe_note` gives the raw database error (`23505`) instead. The phone keeps its copy either way. The probe's door stays as it is, because it is dropped soon.
 - **The old way in to `sync_probe` is still open.** Signed-in users can still insert there directly, and a note refused there is not put on the shelf. It cannot bypass a note that is already there. The app has used the door since Task 13b, and the table is dropped soon, so that right stays until then. `visit_events` never had such a way in.
-- **A held record with no known client** (an unknown visit) is never touched by an erasure. That is why its location is left out. A **dismiss note** written on such a record would also never be found, so do not write anything about a client there. The planner has decided that the function will refuse a note in that case (Task 18b). A task answer with an unknown visit holds only what the app sent: ids, codes and a time. A changed app could put other words in `outcome` or `reason`.
+- **A held record with no known client** (an unknown visit) is never touched by an erasure. That is why its location, and any text that is not one of our codes, is left out. A **dismiss note** written on such a record would also never be found, so do not write anything about a client there. The planner has decided that the function will refuse a note in that case (Task 18b).
 
 ## Adding a real table
 
@@ -287,7 +287,7 @@ The full checklist is in [sync-probe.md](sync-probe.md). For held records, that 
 - `held_records_test.sql` (87): protection, row checks, the upload door, the limits, and who sees what.
 - `held_record_decisions_test.sql` (74): accept, dismiss, decided once, who can decide, the fence (its exception, and the shelf), and erasure.
 - `held_records_isolation_test.sql` (3): the three functions refuse to run outside READ COMMITTED.
-- `visit_event_upload_test.sql` (105) and `visit_events_isolation_test.sql` (1): the same for visit events.
+- `visit_event_upload_test.sql` (106) and `visit_events_isolation_test.sql` (1): the same for visit events.
 - `visit_event_rules_test.sql` (30): held visit events and erasure, among others.
-- `task_result_upload_test.sql` (67): the same for task answers, with corrections and the limit of 500. `task_result_rules_test.sql` (29): held answers and erasure, among others.
+- `task_result_upload_test.sql` (69): the same for task answers, with corrections and the limit of 500. `task_result_rules_test.sql` (29): held answers and erasure, among others.
 - `carer_attack_test.sql` (F01, F24 to F28) and `sync_guard_test.sql` (S07) guard the table and its functions.

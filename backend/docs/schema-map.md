@@ -39,7 +39,7 @@ All in `backend/supabase/migrations/`. Merged migrations are never edited; a cha
 - `20261218120043_publish_visit_events.sql` (M29): adds `visit_events` (all columns) to the `powersync` publication. No table, column, function or grant changed.
 - `20261221121636_care_tasks.sql` (M30): the tables `client_tasks`, `visit_tasks` and `visit_task_results`, their guards, RLS and grants. Rules in [care-tasks.md](care-tasks.md).
 - `20261221124015_care_task_functions.sql` (M31): three helpers, `add_client_task`, `retire_client_task`, `add_visit_task` and `withdraw_visit_task`; and an exact copy of `add_visit` (latest: M23) with one step added that copies the client's usual tasks. Grants kept. No table, column or policy changed.
-- `20261221125856_submit_task_result.sql` (M32): the held shelf also takes `visit_task_results` (one check replaced); `task_result_is_valid` and the upload door `submit_task_result` (closed until M33); and exact copies of `submit_visit_event` (latest: M27; only the limit changed, 100 to 500) and `accept_held_record` (latest: M27; one branch added). Grants kept.
+- `20261221125856_submit_task_result.sql` (M32): the held shelf also takes `visit_task_results` (one check replaced); `task_result_is_valid` and the upload door `submit_task_result` (closed until M33); and exact copies of `submit_visit_event` (latest: M27; the limit goes from 100 to 500, and a `kind` that is not one of our codes is not kept when the visit is unknown) and `accept_held_record` (latest: M27; one branch added). Grants kept.
 - `20261221133028_task_result_rules.sql` (M33): exact copies of `cancel_visit` and `erase_client` (latest: M28) with steps added: an answered visit cannot be cancelled; tasks and answers are deleted with their client. Grants kept. Last, it lets signed-in users call `submit_task_result`. No table, column or policy changed.
 - `20261221133841_publish_care_tasks.sql` (M34): adds `visit_tasks` and `visit_task_results` (all columns) to the `powersync` publication, never `client_tasks`. No table, column, function or grant changed.
 
@@ -364,7 +364,7 @@ The golden rule, the results and messages the phone gets, who can decide, the kn
   - `membership_id`: the author, whose phone sent it.
   - `target_table`: which kind of record it is, `sync_probe`, `visit_events` (since M27) or `visit_task_results` (since M32).
   - `record_id`: the record's own id, made on the phone.
-  - `payload`: the record exactly as sent (a visit event with no known visit is kept without its location). Emptied only by erasure.
+  - `payload`: the record exactly as sent (when the visit is not known, without a location and, since M32, without any text that is not one of our codes). Emptied only by erasure.
   - `client_id`: the client it is about, so erasure can find it. Always empty for the probe; for a visit event or a task answer, the visit's client whenever the visit is known. Signed-in users cannot read it (M27).
   - `reason_code`: why it was held (`author_not_active`, `access_changed`, `agency_contained`, `invalid_record`, and since M27 `visit_not_assigned`, `already_recorded`).
   - `status`: `held`, `accepted` or `dismissed`.
@@ -597,7 +597,7 @@ All hold on every path, `postgres` included, and none blocks `drop table`. The o
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-1,525 tests in 38 files (Task 18).
+1,528 tests in 38 files (Task 18).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -733,11 +733,11 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - G01–G08 the guard on every path, and exactly what the erase marker opens.
   - R01–R14 who sees what, a deactivated and reactivated author included.
   - W01–W05 no direct insert, update or delete through the API.
-- `visit_event_upload_test.sql` (105): Agency A (owner, manager, three coordinators and four carers, two of them deactivated; visits for each), Agency B, a contained Agency C and a platform staff user.
+- `visit_event_upload_test.sql` (106): Agency A (owner, manager, three coordinators and four carers, two of them deactivated; visits for each), Agency B, a contained Agency C and a platform staff user.
   - P01–P04 protection and grants.
   - S01–S12 what is stored, a cancelled visit's event included, with no audit event.
   - D01–D05 the same event sent twice.
-  - H01–H25 every reason code, what the shelf keeps, the client link, and the location left out when the visit is not known.
+  - H01–H26 every reason code, what the shelf keeps, the client link, and the location and unknown words left out when the visit is not known.
   - T01–T13 every error stores and holds nothing; the limit (500 since Task 18).
   - A01–A18 accept: the original author, id and times, marked late; every refusal changes nothing.
   - X01–X06 dismiss. W01–W10 who may decide. B01–B06 a visit of another branch: someone above both accepts. R01, R02 the client link is hidden, the content is not. V01–V04 who sees an accepted event.
@@ -756,9 +756,9 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - G01–G05 the grants. A01–A12 `add_client_task` and the visits it reaches. C01–C16 the tasks of one visit.
   - E01–E13 every refusal, which changes nothing. B01–B08 `retire_client_task`. D01–D05 `add_visit` copies the usual tasks.
   - K01–K03 the events' exact keys, who did it, and never a label.
-- `task_result_upload_test.sql` (67): Agency A (owner, manager, two coordinators, four carers, one deactivated), Agency B, a contained Agency C and a platform staff user.
+- `task_result_upload_test.sql` (69): Agency A (owner, manager, two coordinators, four carers, one deactivated), Agency B, a contained Agency C and a platform staff user.
   - P01–P03 rights. S01–S10 what is stored. C01–C06 corrections and the current answer, a phone clock set back included.
-  - H01–H16 every reason code and what the shelf keeps. T01–T13 every error stores and holds nothing; the limit of 500, all kinds counted together.
+  - H01–H18 every reason code and what the shelf keeps, unknown words left out when the visit is not known. T01–T13 every error stores and holds nothing; the limit of 500, all kinds counted together.
   - A01–A15 accept. D01–D04 who may decide, and dismiss.
 - `task_result_rules_test.sql` (29): one agency, a client that stays and a client that is erased, whose labels and notes hold one unusual word so any trace can be counted.
   - C01–C10 an answered visit cannot be cancelled; one whose answer is only held can.

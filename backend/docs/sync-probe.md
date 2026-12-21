@@ -115,5 +115,5 @@ In this order:
 - Migrations 20 and 21 (held records, Task 13): the suite was 939 tests in 25 files.
 - Task 16 (2026-12-18): `visits` and `carer_client_details` (the narrow copy of client details) added to the publication, with two new streams. The suite was 1,074 tests in 29 files.
 - Task 16b (2026-12-18): `visit_events` added to the publication, with the stream `my_visit_events`; cancelled visits are now sent. The suite was 1,265 tests in 33 files.
-- Task 18 (2026-12-21): `visit_tasks` and `visit_task_results` added to the publication, with two new streams. The suite is 1,525 tests in 38 files.
+- Task 18 (2026-12-21): `visit_tasks` and `visit_task_results` added to the publication, with two new streams. The suite is 1,528 tests in 38 files.
 - Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.
