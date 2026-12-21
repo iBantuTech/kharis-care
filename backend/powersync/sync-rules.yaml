@@ -1,5 +1,6 @@
 # Kharis Care: PowerSync sync config (Task 9, Phase 0; visits added in Task 16,
-# visit events and cancelled visits in Task 16b, care tasks in Task 18).
+# visit events and cancelled visits in Task 16b, care tasks in Task 18, visit
+# notes in Task 18b).
 #
 # The file name says "sync-rules" (from the task brief), but the contents use
 # SYNC STREAMS, which the PowerSync docs recommend for new projects (Sync Rules
@@ -27,6 +28,11 @@
 #                     needed". client_tasks, a client's usual tasks, is never
 #                     published. See backend/docs/care-tasks.md.
 #   my_visit_task_results  what they did: only the results they WROTE.
+#   my_visit_notes    what they wrote in words: only the notes they WROTE,
+#                     whoever the visit belongs to. A note on a colleague's
+#                     visit (accepted from the held shelf) arrives without that
+#                     visit. The extras of visit events (visit_event_extras) are
+#                     never published. See backend/docs/visit-notes.md.
 # Nothing here looks at the date yet, so visits, events, tasks and clients stay
 # on the phone, cancelled ones too, until the server-side window is built. That
 # window MUST exist before real data and the pilot. PowerSync allows 1,000
@@ -112,6 +118,17 @@ streams:
       SELECT id, agency_id, visit_id, visit_task_id, membership_id, outcome, reason,
              corrects, occurred_at, received_at, late_entry
       FROM visit_task_results
+      WHERE membership_id IN (
+        SELECT id FROM memberships
+        WHERE user_id = auth.user_id() AND status = 'active'
+      )
+
+  my_visit_notes:
+    auto_subscribe: true
+    query: |
+      SELECT id, agency_id, visit_id, membership_id, body, corrects,
+             occurred_at, received_at, late_entry
+      FROM visit_notes
       WHERE membership_id IN (
         SELECT id FROM memberships
         WHERE user_id = auth.user_id() AND status = 'active'

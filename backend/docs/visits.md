@@ -2,7 +2,7 @@
 
 Status: designed by the user and the planner for Task 16 (the plan) and Task 16b (visit events); decisions confirmed by the user on 2026-12-18. This is the source of truth for visits. Do not change a rule here without the user's agreement.
 
-Built in migration 22 (`20261217223255_visits.sql`: the table), migration 23 (`20261217224737_visit_functions.sql`: the functions and erasure) migration 24 (`20261217230103_publish_visits.sql`: publishes visits) and migration 25 (`20261217234846_carer_client_details.sql`: the narrow copy of client details for phones, added in review). Task 16b added migration 26 (`20261218110607_visit_events.sql`: the events table), migration 27 (`20261218111736_submit_visit_event.sql`: the upload door and the held shelf), migration 28 (`20261218113949_visit_event_rules.sql`: cancelling and erasing) and migration 29 (`20261218120043_publish_visit_events.sql`). Task 18 changed `add_visit` (migration 31), the held limit of the upload door (migration 32), and `cancel_visit` and the erasure (migration 33). Sync config: `backend/powersync/sync-rules.yaml`.
+Built in migration 22 (`20261217223255_visits.sql`: the table), migration 23 (`20261217224737_visit_functions.sql`: the functions and erasure) migration 24 (`20261217230103_publish_visits.sql`: publishes visits) and migration 25 (`20261217234846_carer_client_details.sql`: the narrow copy of client details for phones, added in review). Task 16b added migration 26 (`20261218110607_visit_events.sql`: the events table), migration 27 (`20261218111736_submit_visit_event.sql`: the upload door and the held shelf), migration 28 (`20261218113949_visit_event_rules.sql`: cancelling and erasing) and migration 29 (`20261218120043_publish_visit_events.sql`). Task 18 changed `add_visit` (migration 31), the held limit of the upload door (migration 32), and `cancel_visit` and the erasure (migration 33). Task 18b added migration 35 (`20261221205247_visit_notes.sql`: the extras table, and a new unique key on `visit_events`), migration 36 (`20261221210407_visit_note_doors.sql`: the event door with three optional values), migration 37 (`20261221210903_visit_note_erasure.sql`: the erasure) and migration 38 (`20261221213440_publish_visit_notes.sql`: publishes `visit_notes`). Sync config: `backend/powersync/sync-rules.yaml`.
 
 ## Purpose
 
@@ -11,6 +11,7 @@ A visit row is the **plan**: which client, who goes, and when. What actually hap
 - Check-in and check-out are **visit events** (`public.visit_events`, below): permanent records that are never edited. Phase 2 designs corrections as records of their own.
 - **Hours worked come from the events** (check-out time minus check-in time), not from the plan.
 - **The tasks of a visit, and what the carer did about each,** are in [care-tasks.md](care-tasks.md).
+- **Visit notes, and the extra facts of an event** (which phone, why no location, a faked location), are in [visit-notes.md](visit-notes.md).
 - The visit row has **no status column** and nothing the phone updates.
 
 Rows hold ids, times and codes only: never a name or free text.
@@ -85,9 +86,14 @@ submit_visit_event(
   p_id uuid, p_agency_id uuid, p_membership_id uuid, p_visit_id uuid,
   p_kind text, p_occurred_at timestamptz,
   p_latitude numeric, p_longitude numeric, p_accuracy_m numeric,
-  p_location_unavailable boolean
+  p_location_unavailable boolean,
+  p_device_id uuid default null,       -- new in migration 36
+  p_location_reason text default null, -- new in migration 36
+  p_is_mock boolean default null       -- new in migration 36
 ) returns jsonb
 ```
+
+**The three optional values (Task 18b).** Older builds send 10 values; those calls work exactly as before and store no extras. The values are cleaned, never a reason to hold: an unknown reason becomes `other`, a reason sent with a location is dropped. They are stored in `visit_event_extras`, which is never published. Details in [visit-notes.md](visit-notes.md).
 
 The only way a phone can send an event. Signed-in users only. It answers like `submit_probe_note`: `{"outcome": ..., "reason_code": ...}` with `stored`, `duplicate`, `held` or `already_held`. What each outcome means for the phone is in [held-records.md](held-records.md).
 
@@ -191,6 +197,8 @@ The client's responsible person, or anyone above them, cancels a visit once with
 
 An event or an answer still on the held shelf does not block cancelling, and can be accepted afterwards.
 
+**A note does not block it** (Task 18b, owner 2026-12-21): a note does not prove care happened. See [visit-notes.md](visit-notes.md).
+
 Rota screens and changing a visit's times or carer come in Phase 2. Until then, a wrong visit is cancelled (`created_in_error`) and scheduled again. Run the functions from the SQL editor as the scheduler's signed-in identity (see "Running a function as someone" below).
 
 ## Who can read visits through the API
@@ -206,7 +214,7 @@ Rota screens and changing a visit's times or carer come in Phase 2. Until then, 
 
 The phone reads from PowerSync, not the API, so the filter lives in the `powersync` publication and in `backend/powersync/sync-rules.yaml`.
 
-**The publication** adds `visits` (migration 24; all columns: ids, times and codes), **`carer_client_details`** (migration 25) and `visit_events` (migration 29; all columns, the raw location included). **`clients` itself is never published** (guarded by `sync_guard_test.sql` S07). Migration 34 adds `visit_tasks` and `visit_task_results`, with the streams `my_visit_tasks` and `my_visit_task_results`: see [care-tasks.md](care-tasks.md).
+**The publication** adds `visits` (migration 24; all columns: ids, times and codes), **`carer_client_details`** (migration 25) and `visit_events` (migration 29; all columns, the raw location included). **`clients` itself is never published** (guarded by `sync_guard_test.sql` S07). Migration 34 adds `visit_tasks` and `visit_task_results`, with the streams `my_visit_tasks` and `my_visit_task_results`: see [care-tasks.md](care-tasks.md). Migration 38 adds `visit_notes`, with the stream `my_visit_notes`; `visit_event_extras` is never published: see [visit-notes.md](visit-notes.md).
 
 **Why a separate table:** PowerSync's first copy of a published table runs `SELECT *` and ignores a publication column list. This was found in the review of Task 16 by reading PowerSync's source code. So the client columns a phone may receive live in their own narrow table, and PowerSync never reads `clients`, whatever query it runs.
 
@@ -269,7 +277,8 @@ The phone reads from PowerSync, not the API, so the filter lives in the `powersy
 - every column of every published table, `memberships.full_name` included (an open item since Task 9);
 - the event locations in `visit_events`, and that PowerSync holds them for every agency;
 - the task labels in `visit_tasks`: free text about someone's care, which PowerSync holds for every agency (what may be in a label is in [care-tasks.md](care-tasks.md));
-- that the server-side window exists and covers cancelled visits, events, tasks, answers and clients.
+- the note text in `visit_notes`, which PowerSync holds for every agency, and the phone install id in `visit_event_extras` (see [visit-notes.md](visit-notes.md));
+- that the server-side window exists and covers cancelled visits, events, tasks, answers, notes and clients.
 
 Whether any of this may be held on a phone is for the data-protection adviser, not this document.
 
@@ -277,7 +286,7 @@ Whether any of this may be held on a phone is for the data-protection adviser, n
 
 ## Erasure
 
-`private.erase_client` deletes, in this order: the answers to the tasks of the client's visits and then those tasks (migration 33), the events of the visits (migration 28), the visits, cancelled ones included (migration 23), the client's usual tasks (migration 33), the client's copy in `carer_client_details` (migration 25), and then the client. Held events and answers of that client are emptied, not deleted (see [held-records.md](held-records.md)). The `visit.added` and `visit.cancelled` audit events stay: they hold ids and codes only, like `client.erased`. See [clients.md](clients.md).
+`private.erase_client` deletes, in this order: the answers to the tasks of the client's visits and then those tasks (migration 33), the extras of the visits' events (migration 37), the events of the visits (migration 28), the visits' notes (migration 37), the visits, cancelled ones included (migration 23), the client's usual tasks (migration 33), the client's copy in `carer_client_details` (migration 25), and then the client. Held events, answers and notes of that client are emptied, not deleted (see [held-records.md](held-records.md)). The `visit.added` and `visit.cancelled` audit events stay: they hold ids and codes only, like `client.erased`. See [clients.md](clients.md).
 
 **A phone that sends after the erasure:** the visit no longer exists. A new, valid event from an active author is held as `visit_not_assigned`; from a deactivated author as `author_not_active`. Either way it is held without its location. An event that was **already held** before the erasure and is sent again gets `already_held` with its old reason, and nothing new is kept.
 
@@ -308,7 +317,7 @@ For a cancellation, use `select public.cancel_visit('<visit id>', 'client_cancel
 
 ## Hosted setup for Task 16b (done on 18 December 2026)
 
-**For the next push, do not follow these steps.** Use "Hosted setup" in [care-tasks.md](care-tasks.md): migrations 30 to 34, then access to the two task tables, then the streams. The current `sync-rules.yaml` also reads those tables, so deploying it before that access is given fails. The steps below are kept as the record of Task 16b.
+**For the next push, do not follow these steps.** Use "Hosted setup" in [visit-notes.md](visit-notes.md): migrations 30 to 38 if Task 18's push has not happened yet, then access to the two task tables ([care-tasks.md](care-tasks.md)) and to `visit_notes`, then the streams. The current `sync-rules.yaml` also reads those tables, so deploying it before that access is given fails. The steps below are kept as the record of Task 16b.
 
 In this order. Deploying the streams first fails, because PowerSync cannot find the table. Tables from Task 16 are already set up.
 
@@ -481,7 +490,7 @@ Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
 ## Not built yet
 
 - The phone screens for tasks: Task 18c. (The visit screens were built in Task 17: `mobile/docs/visit-screens.md`.)
-- Visit notes in the carer's own words, and which phone sent an event: Task 18b.
+- Visit notes in the carer's own words, and which phone sent an event: built in Task 18b, see [visit-notes.md](visit-notes.md). Their phone screens: Task 18c.
 - Rota screens, changing a visit's times or carer, corrections, geostamp and distance: Phase 2.
 - The server-side window (day field and nightly job): before the pilot.
 - Client details (contacts, next of kin, allergies, notes): a separate planner task.
@@ -498,5 +507,6 @@ Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
 - `visit_events_isolation_test.sql` (1): the door refuses to run outside READ COMMITTED.
 - `visit_event_rules_test.sql` (30): a started visit cannot be cancelled, erasure with events, and a phone that sends afterwards.
 - The tests for tasks, `add_visit` copying them and answers blocking a cancel are listed in [care-tasks.md](care-tasks.md).
+- The Task 18b tests (notes, the event door's three new values, notes not blocking a cancel) are listed in [visit-notes.md](visit-notes.md).
 - `sync_guard_test.sql` S04, S07 to S11 and `sync_probe_test.sql` B01: the publication's exact tables, `clients` never published, the copy's 11 columns, and the exact columns of `visit_events` and `visits`.
 - `carer_attack_test.sql`: the `visits` and `visit_events` rows (carer 1, coordinator 2, deactivated 0), F27 (no sending as a colleague), the `carer_client_details` row (permission denied for everyone), the carer's `clients` count still 0, and F01 with `add_visit`, `cancel_visit` and `submit_visit_event`.

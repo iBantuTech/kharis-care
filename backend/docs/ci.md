@@ -89,8 +89,8 @@ Two tests stop anything new from slipping in unnoticed. They fail until the owne
 | A new RPC in `public` | F01 (and F02 if `anon` can call it) | Decide who may call it; add it to F01. |
 | A new callable helper in `private` | F03 or F04 | Decide; normally it should not be callable at all. |
 | A table added to the `powersync` publication, a publication made "for all tables" or for a whole schema, or a table added to any other publication | `sync_guard_test.sql` S01 to S05 | An owner's decision: PowerSync reads every row and change of every published table. Update S04 and `sync_probe_test.sql` B01 and [sync-probe.md](sync-probe.md). |
-| A column added to or removed from a published table (`carer_client_details`, `visit_events`, `visits`, `visit_tasks`, `visit_task_results`) | S08 to S13 | An owner's decision: PowerSync receives the column for every agency. Decide too whether the phone gets it (`sync-rules.yaml`). Update the test's list, [visits.md](visits.md) or [care-tasks.md](care-tasks.md). |
-| A never-publish table published | S07 | Never allowed. Audit events, staff profiles, held records, `clients`, `client_tasks`, and in future government ID, pay and family tables. |
+| A column added to or removed from a published table (`carer_client_details`, `visit_events`, `visits`, `visit_tasks`, `visit_task_results`, `visit_notes`) | S08 to S14 | An owner's decision: PowerSync receives the column for every agency. Decide too whether the phone gets it (`sync-rules.yaml`). Update the test's list, [visits.md](visits.md), [care-tasks.md](care-tasks.md) or [visit-notes.md](visit-notes.md). |
+| A never-publish table published | S07 | Never allowed. Audit events, staff profiles, held records, `clients`, `client_tasks`, `visit_event_extras`, and in future government ID, pay and family tables. |
 
 ## 8. How the guards were proven (2026-12-13)
 

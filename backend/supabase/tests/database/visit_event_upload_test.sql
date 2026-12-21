@@ -247,9 +247,9 @@ set constraints all deferred;
 
 -- ===== P01-P04: protection =====
 select ok(has_function_privilege('authenticated',
-            'public.submit_visit_event(uuid,uuid,uuid,uuid,text,timestamptz,numeric,numeric,numeric,boolean)', 'execute')
+            'public.submit_visit_event(uuid,uuid,uuid,uuid,text,timestamptz,numeric,numeric,numeric,boolean,uuid,text,boolean)', 'execute')
           and not has_function_privilege('anon',
-            'public.submit_visit_event(uuid,uuid,uuid,uuid,text,timestamptz,numeric,numeric,numeric,boolean)', 'execute'),
+            'public.submit_visit_event(uuid,uuid,uuid,uuid,text,timestamptz,numeric,numeric,numeric,boolean,uuid,text,boolean)', 'execute'),
   'P01 signed-in users may call the door, anon may not');
 select is(
   (select count(*)::int from pg_proc p

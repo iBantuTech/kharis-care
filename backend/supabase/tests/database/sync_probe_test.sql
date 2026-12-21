@@ -393,9 +393,9 @@ select is(pg_temp.try(pg_temp.ins(pg_temp.u('fence-op'), pg_temp.u('agencyA'), p
 select is((select array_agg(t.schemaname || '.' || t.tablename order by t.tablename)
              from pg_publication_tables t where t.pubname = 'powersync'),
   array['public.carer_client_details', 'public.memberships', 'public.sync_probe', 'public.visit_events',
-        'public.visit_task_results', 'public.visit_tasks', 'public.visits']::text[],
+        'public.visit_notes', 'public.visit_task_results', 'public.visit_tasks', 'public.visits']::text[],
   'B01 the powersync publication lists only carer_client_details, memberships, sync_probe, visit_events, '
-  'visit_task_results, visit_tasks and visits');
+  'visit_notes, visit_task_results, visit_tasks and visits');
 select ok((select not p.puballtables from pg_publication p where p.pubname = 'powersync'),
   'B02 the powersync publication is not for all tables');
 

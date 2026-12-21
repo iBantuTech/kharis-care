@@ -7,7 +7,7 @@
 -- needs an earlier time (A02, F03), the row is planted with one.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(74);
+select plan(75);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -320,17 +320,19 @@ select is((select count(*)::int from public.held_records h
   20,
   'A14 both are still held, with no event and nothing filed');
 
--- ===== D01-D11: dismiss =====
-select is(pg_temp.dis('co', pg_temp.hid('bad'), 'cannot_use_as_sent', 'Blank by mistake'), 'ok:1',
+-- ===== D01-D12: dismiss =====
+-- A probe note is linked to no client, so since migration 36 it is dismissed
+-- without a note of the decision (D12 proves the refusal).
+select is(pg_temp.dis('co', pg_temp.hid('bad'), 'cannot_use_as_sent'), 'ok:1',
   'D01 the author''s coordinator dismisses an invalid note');
 select is((select count(*)::int from public.held_records h
             where h.record_id = pg_temp.u('bad') and h.status = 'dismissed'
               and h.decided_by = pg_temp.mid('co') and h.decided_at = now()
               and h.dismiss_reason = 'cannot_use_as_sent'
-              and h.dismiss_note = 'Blank by mistake'
+              and h.dismiss_note is null
               and h.payload->>'note' = '   '),
   1,
-  'D02 the held row and its content stay, with who, when, why and the note');
+  'D02 the held row and its content stay, with who, when and why, and no note');
 select is((select count(*)::int from public.sync_probe s where s.id = pg_temp.u('bad')),
   0,
   'D03 a dismissed note is not filed');
@@ -353,6 +355,10 @@ select is(pg_temp.dis('co', pg_temp.hid('d2'), null), 'error:Unknown dismiss rea
 select is(pg_temp.dis('co', pg_temp.hid('d2'), 'other', repeat('n', 501)),
   'error:A note must be at most 500 characters',
   'D08 a 501-character note is refused');
+select is(pg_temp.dis('co', pg_temp.hid('d2'), 'other', 'Words about someone')
+          || ' ' || (select h.status from public.held_records h where h.id = pg_temp.hid('d2')),
+  'error:This record is not linked to a client; dismiss it without a note held',
+  'D12 a note is refused for a record linked to no client, and it stays held (migration 36)');
 select is(pg_temp.dis('co', pg_temp.hid('d2'), 'other', '   '), 'ok:1',
   'D09 a blank note is allowed');
 select is((select count(*)::int from public.held_records h

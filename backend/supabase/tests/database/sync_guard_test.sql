@@ -16,7 +16,7 @@
 -- Catalogue checks only; nothing is written. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(13);
+select plan(14);
 
 select ok(exists (select 1 from pg_publication p
                    where p.pubname = 'powersync' and not p.puballtables),
@@ -41,9 +41,9 @@ select is(
                               order by t.schemaname::text || '.' || t.tablename::text collate "C"), '')
      from pg_publication_tables t where t.pubname = 'powersync'),
   'public.carer_client_details, public.memberships, public.sync_probe, public.visit_events, '
-  'public.visit_task_results, public.visit_tasks, public.visits',
-  'S04 powersync holds exactly carer_client_details, memberships, sync_probe, visit_events, visit_task_results, '
-  'visit_tasks and visits (a new table needs the owner''s decision)');
+  'public.visit_notes, public.visit_task_results, public.visit_tasks, public.visits',
+  'S04 powersync holds exactly carer_client_details, memberships, sync_probe, visit_events, visit_notes, '
+  'visit_task_results, visit_tasks and visits (a new table needs the owner''s decision)');
 
 select is(
   (select coalesce(string_agg(t.pubname::text || ': ' || t.schemaname::text || '.' || t.tablename::text, ', '
@@ -65,9 +65,11 @@ select is(
                               order by t.pubname::text collate "C", t.tablename::text collate "C"), '')
      from pg_publication_tables t
     where t.schemaname = 'public'
-      and t.tablename in ('audit_events', 'staff_profiles', 'held_records', 'clients', 'client_tasks')),
+      and t.tablename in ('audit_events', 'staff_profiles', 'held_records', 'clients', 'client_tasks',
+                          'visit_event_extras')),
   '',
-  'S07 audit_events, staff_profiles, held_records, clients and client_tasks are in no publication, ever');
+  'S07 audit_events, staff_profiles, held_records, clients, client_tasks and visit_event_extras are in '
+  'no publication, ever');
 
 -- What a carer's phone may receive about a client (owner's decision,
 -- 2026-12-18; reviewed again before real data). A change here needs the
@@ -88,7 +90,7 @@ select is(
   'address_line2, town, postcode, latitude, longitude',
   'S09 powersync publishes carer_client_details with exactly those 11 columns');
 
--- These four tables are published whole, so a new column would reach PowerSync at
+-- These five tables are published whole, so a new column would reach PowerSync at
 -- once. A change here needs the owner's decision, and a look at
 -- backend/powersync/sync-rules.yaml.
 select is(
@@ -122,6 +124,13 @@ select is(
   'id, agency_id, visit_id, visit_task_id, membership_id, outcome, reason, corrects, '
   'occurred_at, received_at, late_entry',
   'S13 powersync publishes visit_task_results with exactly its 11 columns');
+
+select is(
+  (select array_to_string(t.attnames, ', ')
+     from pg_publication_tables t
+    where t.pubname = 'powersync' and t.schemaname = 'public' and t.tablename = 'visit_notes'),
+  'id, agency_id, visit_id, membership_id, body, corrects, occurred_at, received_at, late_entry',
+  'S14 powersync publishes visit_notes with exactly its 9 columns');
 
 select * from finish();
 rollback;
