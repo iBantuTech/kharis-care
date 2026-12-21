@@ -41,11 +41,11 @@ The helper `private.current_membership_id()` returns the caller's membership id 
 
 ## The publication rule
 
-The publication `powersync` lists `carer_client_details`, `memberships`, `sync_probe`, `visit_events` and `visits` (`carer_client_details` and `visits` since Task 16, `visit_events` since Task 16b; see [visits.md](visits.md)), and nothing else. `clients` is never published.
+The publication `powersync` lists `carer_client_details`, `memberships`, `sync_probe`, `visit_events`, `visit_task_results`, `visit_tasks` and `visits`, and nothing else (`carer_client_details` and `visits` since Task 16, `visit_events` since Task 16b, see [visits.md](visits.md); `visit_tasks` and `visit_task_results` since Task 18, see [care-tasks.md](care-tasks.md)). `clients` and `client_tasks` are never published.
 
 - The PowerSync service reads **every row and every change** of every table in the publication, whether a sync stream uses it or not. Adding a table to it is a decision for the user, never a quiet change. Audit events, staff profiles, held records, government ID and similar tables must never be in it.
 - `memberships` is in it only because the sync stream looks up the user's active membership. It is **never** sent to a phone. Because it is replicated, a deactivation stops that member's sync.
-- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events, staff profiles or held records are published. Since Task 16, S07 also keeps `clients` out, and S08 and S09 guard the 11 columns of `carer_client_details`. Since Task 16b, S10 and S11 guard the exact columns of `visit_events` and `visits`, which are published whole. How to read and fix a failure: [ci.md](ci.md).
+- Guarded by `sync_guard_test.sql` (Task 11): the test fails if the publication changes, becomes "all tables" or "whole schema", if any other publication carries a table, or if audit events, staff profiles or held records are published. Since Task 16, S07 also keeps `clients` out, and S08 and S09 guard the 11 columns of `carer_client_details`. Since Task 16b, S10 and S11 guard the exact columns of `visit_events` and `visits`, which are published whole. Since Task 18, S07 keeps `client_tasks` out too, and S12 and S13 guard the exact columns of `visit_tasks` and `visit_task_results`. How to read and fix a failure: [ci.md](ci.md).
 - Known trade-off (fake data only for now): PowerSync's service sees every `memberships` column, `full_name` included. Decide before real data whether to limit the publication's columns.
 - Check it with:
 
@@ -56,14 +56,14 @@ The publication `powersync` lists `carer_client_details`, `memberships`, `sync_p
     from pg_publication p order by pubname;
   ```
 
-  Expected: `powersync`, `false`, `public.carer_client_details, public.memberships, public.sync_probe, public.visit_events, public.visits`; `supabase_realtime`, `false`, no tables.
+  Expected: `powersync`, `false`, `public.carer_client_details, public.memberships, public.sync_probe, public.visit_events, public.visit_task_results, public.visit_tasks, public.visits`; `supabase_realtime`, `false`, no tables.
 
 ## Checklist: adding a table to a sync stream or the publication
 
 1. The owner decides. PowerSync will see every row and every column of the table.
 2. Never audit events, staff profiles, held records, government ID, pay or family tables.
 3. A new migration adds it to the publication. On hosted, `powersync_role` also needs `select` on it, granted in the SQL editor by the owner. **Never rely on a publication column list:** PowerSync's first copy of a table runs `SELECT *`. To publish only some columns, copy them into a narrow table (as `carer_client_details` does).
-4. Update `sync_guard_test.sql` S04 and `sync_probe_test.sql` B01 (both list the publication's exact tables), and add any new never-publish table to S07. A narrow table's columns are guarded too (S08 and S09 for `carer_client_details`), and so are those of a table published whole (S10 and S11).
+4. Update `sync_guard_test.sql` S04 and `sync_probe_test.sql` B01 (both list the publication's exact tables), and add any new never-publish table to S07. A narrow table's columns are guarded too (S08 and S09 for `carer_client_details`), and so are those of a table published whole (S10 to S13).
 5. A new table also needs its row in `pg_temp.carer_expected` in `carer_attack_test.sql`.
 6. Change `backend/powersync/sync-rules.yaml`, then validate and deploy it in the PowerSync dashboard.
 7. Update this file and [schema-map.md](schema-map.md).
@@ -78,7 +78,7 @@ One stream, `my_sync_probe`, switched on for every signed-in user: it sends a us
 
 The phone receives only the signed-in member's **own** rows, owners and managers included. The database would let a coordinator or above read the agency's rows, but the stream does not send them. Decide what the real streams send to whom.
 
-The file has three real streams as well: `my_visits` (the member's own visits, cancelled ones included since Task 16b), `my_visit_events` (the check-ins and check-outs they wrote, Task 16b) and `my_visit_clients` (the approved client columns, for the clients of their visits). Who receives what, and how it is proven: [visits.md](visits.md).
+The file has five real streams as well: `my_visits` (the member's own visits, cancelled ones included since Task 16b), `my_visit_events` (the check-ins and check-outs they wrote, Task 16b) and `my_visit_clients` (the approved client columns, for the clients of their visits), all three described in [visits.md](visits.md); and, since Task 18, `my_visit_tasks` (the tasks of their visits) and `my_visit_task_results` (the answers they wrote), described in [care-tasks.md](care-tasks.md). Who receives what, and how it is proven, is in those two files.
 
 ## How the hosted side was set up (2026-12-11)
 
@@ -90,7 +90,8 @@ No secrets are recorded here or anywhere in the repo. Passwords were typed only 
 4. **Client auth.** "Use Supabase Auth" on, "Development tokens" off, the legacy JWT secret left empty. The Supabase project signs tokens with an **ECC (P-256)** key, which PowerSync checks without any secret.
 5. **Sync Streams.** The file above was validated and deployed.
 6. **Test data.** Three logins created in Authentication > Users with auto-confirm: `owner.a@test.local`, `carer.a@test.local`, `owner.b@test.local`. "Allow new users to sign up" is off. A one-off script in `notes/` (gitignored) created "Test Agency A" (Owner A, Carer A under Owner A, added through `add_member`) and "Test Agency B" (Owner B).
-7. **Task 16.** `powersync_role` also needs `select` on `visits` and `carer_client_details`, and since Task 16b on `visit_events`; never on `clients` or `held_records`. The steps and the order (push, grants, then deploy the streams) are in [visits.md](visits.md).
+7. **Task 16.** `powersync_role` also needs `select` on `visits` and `carer_client_details`, and since Task 16b on `visit_events`; never on `clients`, `client_tasks` or `held_records`. The steps and the order (push, grants, then deploy the streams) are in [visits.md](visits.md).
+8. **Task 18 (not done yet).** It also needs `select` on `visit_tasks` and `visit_task_results`. Steps: [care-tasks.md](care-tasks.md).
 
 ## Removing it after G1
 
@@ -98,11 +99,11 @@ In this order:
 
 1. Remove the `my_sync_probe` stream from `backend/powersync/sync-rules.yaml`, then deploy the change in the PowerSync dashboard. Otherwise PowerSync errors on the missing table.
 2. Decide what happens to the held records that came from the probe (`held_records.target_table = 'sync_probe'`). Rows there can never be deleted, so `sync_probe` must stay an allowed value in `held_records_target_table_check` for as long as any exist.
-3. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds `carer_client_details`, `memberships`, `visit_events` and `visits`. The same migration drops or replaces `public.submit_probe_note` and the probe part of `public.accept_held_record` (its `visit_events` part must stay): both use the table, and Postgres does not warn about that when the table is dropped.
+3. A new migration drops `public.sync_probe`, `private.sync_probe_immutable()` and `private.sync_probe_fence_writer()`. Dropping the table also removes it from the publication, which then holds `carer_client_details`, `memberships`, `visit_events`, `visit_task_results`, `visit_tasks` and `visits`. The same migration drops or replaces `public.submit_probe_note` and the probe part of `public.accept_held_record` (its `visit_events` and `visit_task_results` parts must stay): both use the table, and Postgres does not warn about that when the table is dropped.
 4. Decide then whether `private.current_membership_id()` stays (the real visit tables may need it).
 5. Remove the app code that uses the table.
 6. Dropping `sync_probe` breaks six test files (some on purpose, the Task 11 guards); fix them in the same task:
-   - `carer_attack_test.sql` stops at the fixture, because `pg_temp.build()` inserts `sync_probe` rows. Remove that insert, the `sync_probe` row in `pg_temp.carer_expected`, the `sync_probe:insert(…)` entry in W01's expected text, W11 to W14 and the `pg_temp.ins` helper, and lower `plan(54)` to `plan(50)`. If `submit_probe_note` is dropped, also remove it from F01, and remove F25 or rewrite it for the function that replaces it (F27 already does the same for `submit_visit_event`; removing F25 makes the plan 49). If `current_membership_id` is dropped too, remove it from F03.
+   - `carer_attack_test.sql` stops at the fixture, because `pg_temp.build()` inserts `sync_probe` rows. Remove that insert, the `sync_probe` row in `pg_temp.carer_expected`, the `sync_probe:insert(…)` entry in W01's expected text, W11 to W14 and the `pg_temp.ins` helper, and lower `plan(55)` to `plan(51)`. If `submit_probe_note` is dropped, also remove it from F01, and remove F25 or rewrite it for the function that replaces it (F27 and F28 already do the same for `submit_visit_event` and `submit_task_result`; removing F25 makes the plan 50). If `current_membership_id` is dropped too, remove it from F03.
    - `sync_guard_test.sql` S04: remove `public.sync_probe` from the expected list.
    - `sync_probe_test.sql`: drop the file with the table (its B01 to B02 publication checks are covered by the sync guard).
    - `held_records_test.sql`, `held_record_decisions_test.sql` and `held_records_isolation_test.sql`: they send and accept probe notes. Rewrite them for visit events, where `visit_event_upload_test.sql` does not already cover it.
@@ -110,8 +111,9 @@ In this order:
 ## Status
 
 - Done: the table, its tests, the hosted push, PowerSync's login, instance, client auth and sync stream, and the test agencies.
-- Migrations 1 to 25 are on hosted (since 2026-12-18). Migrations 26 to 29 (Task 16b) are applied locally only, until the owner pushes them after the pull request is merged.
+- Migrations 1 to 29 are on hosted (since 2026-12-18). Migrations 30 to 34 (Task 18) are applied locally only, until the pull request is merged and the Task 14 server checks are done; then the owner pushes them.
 - Migrations 20 and 21 (held records, Task 13): the suite was 939 tests in 25 files.
 - Task 16 (2026-12-18): `visits` and `carer_client_details` (the narrow copy of client details) added to the publication, with two new streams. The suite was 1,074 tests in 29 files.
-- Task 16b (2026-12-18): `visit_events` added to the publication, with the stream `my_visit_events`; cancelled visits are now sent. The suite is 1,265 tests in 33 files.
+- Task 16b (2026-12-18): `visit_events` added to the publication, with the stream `my_visit_events`; cancelled visits are now sent. The suite was 1,265 tests in 33 files.
+- Task 18 (2026-12-21): `visit_tasks` and `visit_task_results` added to the publication, with two new streams. The suite is 1,525 tests in 38 files.
 - Done (2026-12-12): the mobile part of Task 9 (sign-in, the notes screen with its sync status, the phone demo). How it works and the demo results: [mobile/docs/first-sync.md](../../mobile/docs/first-sync.md). The phone connects to PowerSync over WebSocket; the HTTP stream timed out on the demo phone.

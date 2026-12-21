@@ -1,5 +1,5 @@
 # Kharis Care: PowerSync sync config (Task 9, Phase 0; visits added in Task 16,
-# visit events and cancelled visits in Task 16b).
+# visit events and cancelled visits in Task 16b, care tasks in Task 18).
 #
 # The file name says "sync-rules" (from the task brief), but the contents use
 # SYNC STREAMS, which the PowerSync docs recommend for new projects (Sync Rules
@@ -22,9 +22,17 @@
 #                     carer_client_details (migration 25). clients itself is
 #                     never published: PowerSync's first copy of a table reads
 #                     every column. See backend/docs/visits.md.
-# Nothing here looks at the date yet, so visits, events and clients stay on the
-# phone, cancelled ones too, until the server-side window is built. That window
-# MUST exist before real data and the pilot.
+#   my_visit_tasks    the tasks planned for their visits, cancelled visits
+#                     included. withdrawn_at tells the phone to show "No longer
+#                     needed". client_tasks, a client's usual tasks, is never
+#                     published. See backend/docs/care-tasks.md.
+#   my_visit_task_results  what they did: only the results they WROTE.
+# Nothing here looks at the date yet, so visits, events, tasks and clients stay
+# on the phone, cancelled ones too, until the server-side window is built. That
+# window MUST exist before real data and the pilot. PowerSync allows 1,000
+# lookup results per user, added up over all streams, and every visit now counts
+# twice (my_visit_clients and my_visit_tasks): at 8 visits a day a carer's sync
+# would stop after about 2 months.
 # Coordinators and above receive only their own assigned visits here; the
 # agency-wide view is the web dashboard (Phase 2).
 #
@@ -83,4 +91,28 @@ streams:
           SELECT id FROM memberships
           WHERE user_id = auth.user_id() AND status = 'active'
         )
+      )
+
+  my_visit_tasks:
+    auto_subscribe: true
+    query: |
+      SELECT id, agency_id, visit_id, label, area, sort_order, created_at, withdrawn_at
+      FROM visit_tasks
+      WHERE visit_id IN (
+        SELECT id FROM visits
+        WHERE assigned_member_id IN (
+          SELECT id FROM memberships
+          WHERE user_id = auth.user_id() AND status = 'active'
+        )
+      )
+
+  my_visit_task_results:
+    auto_subscribe: true
+    query: |
+      SELECT id, agency_id, visit_id, visit_task_id, membership_id, outcome, reason,
+             corrects, occurred_at, received_at, late_entry
+      FROM visit_task_results
+      WHERE membership_id IN (
+        SELECT id FROM memberships
+        WHERE user_id = auth.user_id() AND status = 'active'
       )

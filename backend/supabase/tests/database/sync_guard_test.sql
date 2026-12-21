@@ -7,6 +7,8 @@
 -- or to the publication, update this test AND backend/docs/sync-probe.md.
 -- What a carer's phone may receive about a client is the narrow table
 -- carer_client_details, guarded by S07 (clients never published), S08 and S09.
+-- A client's usual tasks (client_tasks) stay out too: a phone gets the copy on
+-- its visits, visit_tasks.
 --
 -- NAMED RULE (for the future): government ID, pay, family and audit tables must
 -- NEVER be in any publication. When such a table exists, add it to S07.
@@ -14,7 +16,7 @@
 -- Catalogue checks only; nothing is written. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(11);
+select plan(13);
 
 select ok(exists (select 1 from pg_publication p
                    where p.pubname = 'powersync' and not p.puballtables),
@@ -38,8 +40,10 @@ select is(
   (select coalesce(string_agg(t.schemaname::text || '.' || t.tablename::text, ', '
                               order by t.schemaname::text || '.' || t.tablename::text collate "C"), '')
      from pg_publication_tables t where t.pubname = 'powersync'),
-  'public.carer_client_details, public.memberships, public.sync_probe, public.visit_events, public.visits',
-  'S04 powersync holds exactly carer_client_details, memberships, sync_probe, visit_events and visits (a new table needs the owner''s decision)');
+  'public.carer_client_details, public.memberships, public.sync_probe, public.visit_events, '
+  'public.visit_task_results, public.visit_tasks, public.visits',
+  'S04 powersync holds exactly carer_client_details, memberships, sync_probe, visit_events, visit_task_results, '
+  'visit_tasks and visits (a new table needs the owner''s decision)');
 
 select is(
   (select coalesce(string_agg(t.pubname::text || ': ' || t.schemaname::text || '.' || t.tablename::text, ', '
@@ -61,9 +65,9 @@ select is(
                               order by t.pubname::text collate "C", t.tablename::text collate "C"), '')
      from pg_publication_tables t
     where t.schemaname = 'public'
-      and t.tablename in ('audit_events', 'staff_profiles', 'held_records', 'clients')),
+      and t.tablename in ('audit_events', 'staff_profiles', 'held_records', 'clients', 'client_tasks')),
   '',
-  'S07 audit_events, staff_profiles, held_records and clients are in no publication, ever');
+  'S07 audit_events, staff_profiles, held_records, clients and client_tasks are in no publication, ever');
 
 -- What a carer's phone may receive about a client (owner's decision,
 -- 2026-12-18; reviewed again before real data). A change here needs the
@@ -84,7 +88,7 @@ select is(
   'address_line2, town, postcode, latitude, longitude',
   'S09 powersync publishes carer_client_details with exactly those 11 columns');
 
--- Both tables are published whole, so a new column would reach PowerSync at
+-- These four tables are published whole, so a new column would reach PowerSync at
 -- once. A change here needs the owner's decision, and a look at
 -- backend/powersync/sync-rules.yaml.
 select is(
@@ -102,6 +106,22 @@ select is(
   'id, agency_id, client_id, assigned_member_id, planned_start, planned_end, created_by, '
   'created_at, cancelled_at, cancelled_by, cancel_reason',
   'S11 powersync publishes visits with exactly its 11 columns');
+
+select is(
+  (select array_to_string(t.attnames, ', ')
+     from pg_publication_tables t
+    where t.pubname = 'powersync' and t.schemaname = 'public' and t.tablename = 'visit_tasks'),
+  'id, agency_id, visit_id, source_task_id, label, area, sort_order, created_by, '
+  'created_at, withdrawn_at, withdrawn_by',
+  'S12 powersync publishes visit_tasks with exactly its 11 columns');
+
+select is(
+  (select array_to_string(t.attnames, ', ')
+     from pg_publication_tables t
+    where t.pubname = 'powersync' and t.schemaname = 'public' and t.tablename = 'visit_task_results'),
+  'id, agency_id, visit_id, visit_task_id, membership_id, outcome, reason, corrects, '
+  'occurred_at, received_at, late_entry',
+  'S13 powersync publishes visit_task_results with exactly its 11 columns');
 
 select * from finish();
 rollback;

@@ -458,11 +458,11 @@ select is(
 insert into public.held_records
   (agency_id, membership_id, target_table, record_id, payload, reason_code)
 select pg_temp.u('agencyA'), pg_temp.mid('c3'), 'visit_events', gen_random_uuid(), '{}', 'invalid_record'
-  from generate_series(1, 100);
+  from generate_series(1, 500);
 
 select is(pg_temp.sub('c3', 't-full', 'no-such-visit'),
   'error:Too many records are waiting for a decision; this one will be sent again later',
-  'T11 with 100 held records, the next one that must be held waits on the phone');
+  'T11 with 500 held records, the next one that must be held waits on the phone');
 select is(pg_temp.filed('t-full') || ' filed, ' || pg_temp.shelved('t-full') || ' held',
   '0 filed, 0 held',
   'T12 it is neither filed nor held');
