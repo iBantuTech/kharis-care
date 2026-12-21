@@ -63,10 +63,14 @@ create table public.visit_notes (
     on delete restrict,
   constraint visit_notes_corrects_not_self_check
     check (corrects <> id),
-  -- Not blank; at most 1,500 characters and 3,000 bytes (UTF-8), so the whole
-  -- upload always fits in the doors' 4,096 bytes (the owner, 2026-12-21).
+  -- Not blank; at most 1,500 characters and 3,000 bytes (the owner,
+  -- 2026-12-21). The bytes are counted as the words are SENT: UTF-8, written
+  -- as JSON, without the two quote marks around them. A line break, quote mark
+  -- or backslash counts 2, a control character 6. So the whole upload always
+  -- fits in the doors' 4,096 bytes (review fix).
   constraint visit_notes_body_check
-    check (body ~ '\S' and char_length(body) <= 1500 and octet_length(body) <= 3000),
+    check (body ~ '\S' and char_length(body) <= 1500
+           and octet_length(to_jsonb(body)::text) - 2 <= 3000),
   -- A real moment, not "infinity".
   constraint visit_notes_occurred_at_check
     check (isfinite(occurred_at))

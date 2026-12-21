@@ -5,7 +5,7 @@
 -- Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(69);
+select plan(71);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -208,7 +208,7 @@ select ok(not has_function_privilege('authenticated', 'private.visit_note_is_val
       and not has_function_privilege('anon', 'private.visit_note_is_valid(text,timestamptz)', 'execute'),
   'P03 the content check cannot be called from the API');
 
--- ===== S01-S09: stored =====
+-- ===== S01-S10: stored =====
 select is(pg_temp.sub('c1', 's1', 'c1v1'), 'ok:stored',
   'S01 a carer''s note is stored, with no check-in on the visit');
 select is(
@@ -242,6 +242,10 @@ select is(
   pg_temp.sub('c1', 's9-bytes', 'c1vx', jsonb_build_object('body', repeat(chr(8364), 1000))),
   'ok:stored ok:stored',
   'S09 1,500 characters, and 1,000 three-byte characters (3,000 bytes), are stored');
+-- A quote mark is written as two bytes in JSON: 1,500 of them are 3,000 bytes as sent.
+select is(pg_temp.sub('c1', 's10-quotes', 'c1vx', jsonb_build_object('body', repeat('"', 1500))),
+  'ok:stored',
+  'S10 1,500 quote marks (3,000 bytes as sent) are stored: a note within both limits always fits');
 
 -- ===== C01-C06: corrections and the current notes =====
 -- The phone's clock was set back in between: the correction looks older.
@@ -263,7 +267,7 @@ select is(pg_temp.sub('c1', 'c5', 'c1v1', '{"occurred_at": "2027-01-10 09:30:00+
 select is(pg_temp.current_notes('c1v1'), 'Fake note c5 | Fake note s1, again',
   'C06 a visit can have several current notes, newest first');
 
--- ===== H01-H17: held =====
+-- ===== H01-H18: held =====
 select is(pg_temp.sub('c1', 'h1', 'c2v1'), 'ok:held/visit_not_assigned',
   'H01 a colleague''s visit: held');
 select is(pg_temp.sub('c1', 'h2', 'no-such-visit'), 'ok:held/visit_not_assigned',
@@ -343,6 +347,10 @@ select is(
     format('select client_id::text from public.held_records where record_id = %L', pg_temp.u('h1'))),
   'error:permission denied for table held_records',
   'H17 the author cannot read whose visit it was');
+-- chr(1) is a control character: six bytes when written as JSON.
+select is(pg_temp.sub('c1', 'h18', 'c1v1', jsonb_build_object('body', repeat(chr(1), 501))),
+  'ok:held/invalid_record',
+  'H18 501 control characters (3,006 bytes as sent) are held as invalid, not refused');
 
 -- ===== T01-T13: refused with an error (the phone keeps its copy) =====
 select is(pg_temp.sub('c1', 't-member', 'c1v1', jsonb_build_object('membership_id', pg_temp.mid('c2'))),

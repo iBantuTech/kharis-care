@@ -21,7 +21,7 @@ Related: [visits.md](visits.md) (visits and their events), [care-tasks.md](care-
 | `agency_id` | uuid | The tenant wall |
 | `visit_id` | uuid | Which visit. Foreign key `(agency_id, visit_id)` to visits |
 | `membership_id` | uuid | The author. Foreign key `(agency_id, membership_id)` to memberships |
-| `body` | text | The words: at least one non-space character, at most 1,500 characters and 3,000 bytes |
+| `body` | text | The words: at least one non-space character, at most 1,500 characters and 3,000 bytes as sent (see below) |
 | `corrects` | uuid, may be empty | The earlier note this one replaces: the same author's note on the same visit (foreign key on agency, visit, author and id). Never itself |
 | `occurred_at` | timestamptz | When it was written, by the phone's clock. A real moment, not "infinity" |
 | `received_at` | timestamptz | When the server first received it (for a late entry: when it was held) |
@@ -54,9 +54,9 @@ A visit can have several notes. To show them: **leave out every note that anothe
 ## The byte rule
 
 - **Characters** are counted as Postgres counts them (Unicode characters): at most **1,500**, about 250 words.
-- **Bytes** are counted in UTF-8: English is one byte a letter, `€` three, an emoji four. At most **3,000** bytes.
+- **Bytes** are counted as the words are sent: in UTF-8, written as JSON, without the two quote marks around them. English is one byte a letter, `€` three, an emoji four; a line break, quote mark or backslash two (JSON writes `\n`, `\"`, `\\`); an invisible control character six (`\u0001`). At most **3,000** bytes. Counting this way (a review fix) is what makes the next line true; counting the stored bytes alone let a note full of line breaks and emoji, or of pasted control characters, pass the limits and still be too large to send.
 - The whole upload must fit in **4,096 bytes** (the doors' cap). Ids and times take about 400, so a body within both limits always fits.
-- **Over 1,500 characters or 3,000 bytes, but within 4,096:** held as `invalid_record` (the words are kept when the visit is known).
+- **Over 1,500 characters or 3,000 bytes as sent, but within 4,096:** held as `invalid_record` (the words are kept when the visit is known).
 - **Over 4,096 bytes:** refused with "This record is too large to send"; nothing reaches the server and the phone keeps it.
 - **The phone counts both and stops the typing at whichever comes first,** so neither case should happen.
 
@@ -161,7 +161,7 @@ Stream `my_visit_notes` in `backend/powersync/sync-rules.yaml`: the notes the us
 
 - Send notes in the order they were written: a correction that arrives before its note is held as `invalid_record`.
 - Show the current notes (rule above), including notes still waiting to upload. A correction replaces its note on screen.
-- Count characters and UTF-8 bytes while typing; stop at 1,500 characters or 3,000 bytes.
+- Count characters and bytes while typing; stop at 1,500 characters or 3,000 bytes. Count the bytes exactly as the server does: the UTF-8 length of `JSON.stringify(body)` minus 2. JavaScript and Postgres escape the same characters, so the counts match, and any note within both limits reaches the server (filed or held), never refused as too large.
 - Add the three new values to every event the phone sends: the install id (made once, kept on the phone), the reason when there is no location, and the mock flag. A negative accuracy is still sent as "location unavailable".
 - Map the reason codes above in `mobile/src/lib/powersync/upload-result.ts`; the error messages are the same as the other doors'.
 
@@ -279,8 +279,8 @@ Not run yet.
 
 ## Tests
 
-- `visit_notes_test.sql` (73): both tables' protection, links and checks (the character and byte limits), the guards, who sees what, no direct writes.
-- `visit_note_upload_test.sql` (69): the note door, corrections and the current notes, every reason code and error, words kept or removed, the limit of 500, accept, dismiss, who may decide.
+- `visit_notes_test.sql` (75): both tables' protection, links and checks (the character and byte limits, control characters counted as sent), the guards, who sees what, no direct writes.
+- `visit_note_upload_test.sql` (71): the note door, corrections and the current notes, every reason code and error, words kept or removed, the limit of 500, accept, dismiss, who may decide.
 - `visit_event_extras_test.sql` (29): one event door with 13 values, older 10-value calls unchanged, the clean-up, held and accepted extras, who reads them, never published.
 - `visit_note_rules_test.sql` (18): a note does not block cancelling, erasure removes notes and extras and leaves no words, and the dismiss-note rule for events and answers.
 - `visit_notes_isolation_test.sql` (2): both doors refuse to run outside READ COMMITTED.

@@ -37,7 +37,8 @@ alter table public.held_records
     check (target_table in ('sync_probe', 'visit_events', 'visit_task_results', 'visit_notes'));
 
 -- 2. The content rules of a note, in one place for the door and for accept.
---    The same rules as the table's checks. A missing value gives false.
+--    The same rules as the table's checks (bytes counted as sent, written as
+--    JSON, see migration 35). A missing value gives false.
 create function private.visit_note_is_valid(
   p_body        text,
   p_occurred_at timestamptz
@@ -47,7 +48,7 @@ as $$
   select coalesce(
     p_body ~ '\S'
     and char_length(p_body) <= 1500
-    and octet_length(p_body) <= 3000
+    and octet_length(to_jsonb(p_body)::text) - 2 <= 3000
     and isfinite(p_occurred_at),
     false)
 $$;

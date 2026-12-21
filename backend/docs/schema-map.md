@@ -626,7 +626,7 @@ Rules, the messages, the upload door, the current notes, what a phone receives a
 
 - `visit_notes_correction_key` (unique `(agency_id, visit_id, membership_id, id)`) with `visit_notes_corrects_own_note_fkey`: a correction points only at the same author's note on the same visit. `visit_notes_corrects_not_self_check`: never at itself.
 - `visit_notes_visit_same_agency_fkey`, `visit_notes_author_same_agency_fkey`: the visit and the author belong to the same agency (composite foreign keys).
-- `visit_notes_body_check`: at least one character that is not a space, at most 1,500 characters and 3,000 bytes.
+- `visit_notes_body_check`: at least one character that is not a space, at most 1,500 characters and 3,000 bytes counted as sent (UTF-8, written as JSON, without the surrounding quotes), so any valid note fits the 4,096-byte upload cap (review fix).
 - `visit_notes_occurred_at_check`: a real moment, not "infinity".
 - `visit_event_extras_event_same_agency_fkey`: the event belongs to the same agency.
 - `visit_event_extras_location_reason_check`: only the five codes.
@@ -673,7 +673,7 @@ All hold on every path, `postgres` included, and none blocks `drop table`. The o
 
 All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transaction and rolls back. Fake `@test.local` data only.
 
-1,722 tests in 43 files (Task 18b).
+1,726 tests in 43 files (Task 18b).
 
 - `tenancy_isolation_test.sql` (41): two agencies and a platform staff member.
   - 01–03 setup: default settings rows, carers app-only, bad time zone rejected.
@@ -841,14 +841,14 @@ All in `backend/supabase/tests/database/`, pgTAP. Each file runs in a transactio
   - E01–E11 erasure: tasks and answers gone, held ones emptied, no words left, the other client untouched, the guards closed again.
   - L01–L04 a phone that sends after the erasure. G01–G04 the grants.
 - `care_tasks_isolation_test.sql` (5): the four task functions and `submit_task_result` refuse REPEATABLE READ with the generic message.
-- `visit_notes_test.sql` (73): Agency A (owner, manager, coordinator, two carers; a client, visits, notes and events with extras), Agency B and a platform staff user; fixture rows inserted on the operator path.
+- `visit_notes_test.sql` (75): Agency A (owner, manager, coordinator, two carers; a client, visits, notes and events with extras), Agency B and a platform staff user; fixture rows inserted on the operator path.
   - P01–P12 protection: RLS on, select only, nothing for `anon`, the service role reads only, the guards not callable.
-  - K01–K14 every link and check of `visit_notes`. X01–X09 those of `visit_event_extras`.
+  - K01–K16 every link and check of `visit_notes` (K15, K16 control characters counted as sent). X01–X09 those of `visit_event_extras`.
   - G01–G14 the two guards on every path, and exactly what the erase marker opens.
   - R01–R18 who sees what. W01–W06 no direct writes through the API.
-- `visit_note_upload_test.sql` (69): Agency A (owner, manager, two coordinators, carers, one deactivated), Agency B, a contained Agency C and a platform staff user.
-  - P01–P03 rights. S01–S09 what is stored. C01–C06 corrections and the current notes, a phone clock set back included.
-  - H01–H17 every reason code and what the shelf keeps; the words removed when the visit is not known. T01–T13 every error stores and holds nothing; the limit of 500, all kinds counted together.
+- `visit_note_upload_test.sql` (71): Agency A (owner, manager, two coordinators, carers, one deactivated), Agency B, a contained Agency C and a platform staff user.
+  - P01–P03 rights. S01–S10 what is stored (S10: 1,500 quote marks fit). C01–C06 corrections and the current notes, a phone clock set back included.
+  - H01–H18 every reason code and what the shelf keeps (H18: too many bytes as sent is held, not refused); the words removed when the visit is not known. T01–T13 every error stores and holds nothing; the limit of 500, all kinds counted together.
   - A01–A15 accept. D01–D06 who may decide, and dismiss.
 - `visit_event_extras_test.sql` (29): one agency with carers, a client and visits.
   - P01–P03 the door. O01–O04 an older phone's 10-value call still works. N01–N04 newer builds store the extras.

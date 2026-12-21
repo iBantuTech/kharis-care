@@ -4,7 +4,7 @@
 -- Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(73);
+select plan(75);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -273,7 +273,7 @@ select ok(not has_function_privilege('authenticated', 'private.visit_event_extra
           and not has_function_privilege('anon', 'private.visit_event_extras_check_reason()', 'execute'),
   'P12 the extras guard and reason check cannot be called from the API');
 
--- ===== K01-K14: note links and checks (as postgres, so the table itself refuses) =====
+-- ===== K01-K16: note links and checks (as postgres, so the table itself refuses) =====
 select is(pg_temp.try(pg_temp.ins_note()), 'ok',
   'K01 a normal note is accepted');
 select matches(pg_temp.try(pg_temp.ins_note(jsonb_build_object('visit_id', pg_temp.u('vB1')))),
@@ -315,6 +315,12 @@ select is(pg_temp.try(pg_temp.ins_note(jsonb_build_object('corrects', pg_temp.u(
 select matches(pg_temp.try(pg_temp.ins_note(jsonb_build_object('id', pg_temp.u('nA1')))),
   'visit_notes_pkey',
   'K14 a repeated note id is refused');
+-- chr(1) is a control character: one byte, but six when written as JSON (\u0001).
+select is(pg_temp.try(pg_temp.ins_note(jsonb_build_object('body', repeat(chr(1), 500)))), 'ok',
+  'K15 500 control characters (exactly 3,000 bytes as sent) are accepted');
+select matches(pg_temp.try(pg_temp.ins_note(jsonb_build_object('body', repeat(chr(1), 501)))),
+  'visit_notes_body_check',
+  'K16 501 control characters (3,006 bytes as sent, 501 in storage) are refused');
 
 -- ===== X01-X09: extras links and checks (as postgres) =====
 select is(pg_temp.try(pg_temp.ins_extra('eA1', jsonb_build_object('device_id', pg_temp.u('device-c1')))),

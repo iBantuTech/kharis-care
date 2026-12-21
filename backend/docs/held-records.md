@@ -304,5 +304,5 @@ The full checklist is in [sync-probe.md](sync-probe.md). For held records, that 
 - `visit_event_upload_test.sql` (106) and `visit_events_isolation_test.sql` (1): the same for visit events.
 - `visit_event_rules_test.sql` (30): held visit events and erasure, among others.
 - `task_result_upload_test.sql` (69): the same for task answers, with corrections and the limit of 500. `task_result_rules_test.sql` (29): held answers and erasure, among others.
-- `visit_note_upload_test.sql` (69), `visit_notes_isolation_test.sql` (2) and `visit_note_rules_test.sql` (18): the same for visit notes, and the dismiss-note rule for events and answers.
+- `visit_note_upload_test.sql` (71), `visit_notes_isolation_test.sql` (2) and `visit_note_rules_test.sql` (18): the same for visit notes, and the dismiss-note rule for events and answers.
 - `carer_attack_test.sql` (F01, F24 to F29) and `sync_guard_test.sql` (S07) guard the table and its functions.
