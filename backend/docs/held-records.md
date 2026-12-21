@@ -1,8 +1,8 @@
 # Held records: nothing a phone sends is ever dropped
 
-Status: golden rule decided by the owner on 2026-12-14; design approved by the owner on 2026-12-14 (Task 13, Part A); extended to visit events on 2026-12-18 (Task 16b). This is the source of truth for held records. Do not change a rule here without the owner's agreement.
+Status: golden rule decided by the owner on 2026-12-14; design approved by the owner on 2026-12-14 (Task 13, Part A); extended to visit events on 2026-12-18 (Task 16b) and to task answers on 2026-12-21 (Task 18). This is the source of truth for held records. Do not change a rule here without the owner's agreement.
 
-Built in migration 20 (`20261214215711_held_records.sql`: the table and the upload door) and migration 21 (`20261215051302_held_record_decisions.sql`: accept, dismiss and erasure). Migration 27 (`20261218111736_submit_visit_event.sql`) added the first real care record, visit events. The shelf now takes two kinds of record: the throwaway `sync_probe` notes and `visit_events` (check-ins and check-outs, see [visits.md](visits.md)). Later care tables reuse the design.
+Built in migration 20 (`20261214215711_held_records.sql`: the table and the upload door) and migration 21 (`20261215051302_held_record_decisions.sql`: accept, dismiss and erasure). Migration 27 (`20261218111736_submit_visit_event.sql`) added the first real care record, visit events. Migration 32 (`20261221125856_submit_task_result.sql`) added answers to care tasks. The shelf now takes three kinds of record: the throwaway `sync_probe` notes, `visit_events` (check-ins and check-outs, see [visits.md](visits.md)) and `visit_task_results` (answers to tasks, see [care-tasks.md](care-tasks.md)). Later care tables reuse the design.
 
 ## Purpose
 
@@ -12,7 +12,7 @@ In sync test T4b, a carer was deactivated while offline. The server rightly refu
 
 Three places take part:
 
-- **The upload door:** one per kind of record. The phone sends every note to `submit_probe_note` and every check-in or check-out to `submit_visit_event`.
+- **The upload door:** one per kind of record. The phone sends every note to `submit_probe_note`, every check-in or check-out to `submit_visit_event` and every task answer to `submit_task_result`.
 - **The shelf** (`held_records`): where a note waits when it cannot be filed.
 - **The decision** (`accept_held_record`, `dismiss_held_record`): a person above the author files it or puts it aside, once.
 
@@ -23,10 +23,10 @@ Three places take part:
 | `id` | The held record's own id. People decide by it. |
 | `agency_id` | The tenant wall. |
 | `membership_id` | The author: the member whose phone sent the record. |
-| `target_table` | Which kind of record it is: `sync_probe` or `visit_events`. |
+| `target_table` | Which kind of record it is: `sync_probe`, `visit_events` or `visit_task_results`. |
 | `record_id` | The record's own id, made on the phone. |
-| `payload` | The record exactly as the phone sent it (a JSON object, at most 4,096 bytes). One exception: a visit event with no known visit is kept without its location (below). Emptied only by erasure. |
-| `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event: the visit's client, whenever the visit is known. **Signed-in users cannot read this column** (migration 27): an author could otherwise learn the client of a colleague's visit. |
+| `payload` | The record exactly as the phone sent it (a JSON object, at most 4,096 bytes). One exception: when the visit is not known, a visit event is kept without its location, and any text that is not one of our codes is left out (below). Emptied only by erasure. |
+| `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event or a task answer: the visit's client, whenever the visit is known. **Signed-in users cannot read this column** (migration 27): an author could otherwise learn the client of a colleague's visit. |
 | `reason_code` | Why it was held (below). |
 | `status` | `held`, `accepted` or `dismissed`. Starts as `held`. |
 | `received_at` | When the server first received it. |
@@ -71,7 +71,7 @@ It takes exactly what the phone would have inserted into `sync_probe`. Signed-in
 | `agency_contained` | Either of the above, and the agency has **no active member left**. `contain_agency` sets no flag on the agency, so this is how it is recognised. |
 | `invalid_record` | The author is active, but the record breaks a rule: a blank note or one over 200 characters; no device time; it corrects itself or a note that is not filed in this agency; or its id is already used by another member's note. This points at a bug in our app, so it must be seen. |
 
-Visit events use these four as well, with their own content rules, and two more: `visit_not_assigned` and `already_recorded` (next section).
+Visit events use these four as well, with their own content rules, and two more: `visit_not_assigned` and `already_recorded` (next section). Task answers use these four and `visit_not_assigned`.
 
 ### The order of the checks
 
@@ -93,7 +93,7 @@ When the function raises an error, the record is **neither filed nor held**, so 
 
 | Message | Cause | Does sending it again help? |
 |---|---|---|
-| "Too many records are waiting for a decision; this one will be sent again later" | The author already has 100 held records | Yes, later, once some are decided |
+| "Too many records are waiting for a decision; this one will be sent again later" | The author already has too many held records: 100 for a probe note, 500 for a visit event or a task answer (see Limits) | Yes, later, once some are decided |
 | "You must be signed in to send a record" | No signed-in user | Yes, after signing in |
 | "You are not a member of an agency" | The login has no membership | No |
 | "You can only send records as yourself, in your own agency" | **Tampering:** the record names another member or agency | No |
@@ -108,7 +108,7 @@ A value that is not a valid uuid or time is refused by the database before the f
 
 ## The door for visit events: `public.submit_visit_event`
 
-Built in migration 27. The same four results, the same errors with the same messages, the same limits and the same author lock as the probe's door. The signature, the content rules and the words the phone shows are in [visits.md](visits.md).
+Built in migration 27. The same four results, the same errors with the same messages, the same size limit and the same author lock as the probe's door. The number of held records allowed is higher (see Limits). The signature, the content rules and the words the phone shows are in [visits.md](visits.md).
 
 | Extra reason code | When |
 |---|---|
@@ -119,8 +119,17 @@ What differs from the probe's door:
 
 - **The fence comes before the content check.** For an active non-carer the agency lock is taken early, because the client and the visit are locked next and the agency lock must come before any row lock.
 - **It locks the visit's client, then the visit,** so an event cannot slip past an erasure or a cancellation that runs at the same moment.
-- **An event with no known visit is held without its location** (decided by the owner on 2026-12-18). It has no client to link to, so an erasure could never find the location, which may be an erased client's home. The payload then says `location_removed: true`; who, when and which visit stay.
+- **An event with no known visit is held without its location** (decided by the owner on 2026-12-18). It has no client to link to, so an erasure could never find the location, which may be an erased client's home. The payload then says `location_removed: true`; who, when and which visit stay. Since migration 32 a `kind` that is not `check_in` or `check_out` is left out too, and the payload says `text_removed: true`.
 - **There is no direct way in and no fence trigger.** Nobody has the right to insert into `visit_events`, so the door itself is the fence.
+
+## The door for task answers: `public.submit_task_result`
+
+Built in migration 32. It works like the door for visit events: the same four results, errors, limits and locks, and no direct way in. It adds no new reason code: it uses the probe's four and `visit_not_assigned`. The signature, the content rules and the words for the phone are in [care-tasks.md](care-tasks.md).
+
+What differs from the door for visit events:
+
+- **There is no `already_recorded`.** A task can have several answers; which one counts is in [care-tasks.md](care-tasks.md).
+- **An answer with no known visit keeps its ids, its time and our own codes.** An `outcome` or `reason` that is not one of our codes is left out, and the payload says `text_removed: true`. The server does this itself, whatever app sent it.
 
 ## Locks
 
@@ -130,9 +139,9 @@ What differs from the probe's door:
 2. **The agency lock**, only for an active non-carer about to write to `sync_probe`.
 3. **The author's membership row**, `FOR SHARE`.
 
-`submit_visit_event` takes the same three, then the visit's client (`FOR KEY SHARE`) and the visit (`FOR SHARE`). One author lock covers both doors.
+`submit_visit_event` takes the same three, then the visit's client (`FOR KEY SHARE`) and the visit (`FOR SHARE`). `submit_task_result` takes exactly the same. One author lock covers all three doors.
 
-Why the author lock exists: a phone that misses an answer sends the same note again, possibly while the first request is still running. If a deactivation landed between the two, one could file the note and the other could hold it. With the author lock, one author's uploads run one at a time, so a note is never both filed and held. It also makes the limit of 100 exact.
+Why the author lock exists: a phone that misses an answer sends the same note again, possibly while the first request is still running. If a deactivation landed between the two, one could file the note and the other could hold it. With the author lock, one author's uploads run one at a time, so a note is never both filed and held. It also makes the limits exact.
 
 Since migration 21 the fence on `sync_probe` takes it too, when an author inserts their own note directly, so the old way in and the new one cannot run at the same moment either.
 
@@ -158,7 +167,7 @@ An unknown record, another agency's record and one outside your branch all get t
 
 ### `public.accept_held_record(p_held_id uuid)`
 
-Files the record as a real one, **as the original author**, with the original id, content and phone time. The time the server first received it is kept too (`created_at` for a note, `received_at` for a visit event). The held row stays and becomes `accepted`.
+Files the record as a real one, **as the original author**, with the original id, content and phone time. The time the server first received it is kept too (`created_at` for a note, `received_at` for a visit event or a task answer). The held row stays and becomes `accepted`.
 
 **A visit event** is filed in `visit_events` with `late_entry` true. The visit need not be the author's (they may have covered it), and it may be cancelled.
 
@@ -169,6 +178,13 @@ It refuses, and changes nothing, when:
 - "This visit belongs to another branch; someone above both must accept it".
 - "This visit already has a record of this kind; dismiss this one".
 - "This record cannot be accepted as it is; dismiss it": the visit does not exist in this agency, the content breaks a rule, or its id is already used.
+- "This record's content was erased; it can only be dismissed".
+
+**A task answer** is filed in `visit_task_results` with `late_entry` true. The visit may be cancelled and the task withdrawn. The rule for a visit that is not the author's own applies here too. It refuses, and changes nothing, when:
+
+- "This visit belongs to another branch; someone above both must accept it".
+- "Accept the result it corrects first": the answer it corrects is not filed yet. If that answer was dismissed or does not exist, dismiss this one.
+- "This record cannot be accepted as it is; dismiss it": the visit does not exist in this agency, the task is not on it, it corrects something other than the author's own answer to the same task, the content breaks a rule, or its id is already used.
 - "This record's content was erased; it can only be dismissed".
 
 **A probe note** is filed in `sync_probe`. It refuses, and changes nothing, when:
@@ -222,7 +238,8 @@ select public.dismiss_held_record('<held id>', 'entered_elsewhere');
 ## Limits
 
 - **4,096 bytes** per record. A normal probe note needs well under 1,200.
-- **100 held records per author.** Accepted and dismissed ones do not count. An active author at the limit can still file valid notes.
+- **500 held records per author** for visit events and task answers (raised from 100 in migration 32, decided by the owner on 2026-12-21: one day of visits can be 80 records). **100 for probe notes.** Accepted and dismissed ones do not count.
+- **All kinds are counted together.** So an author with 100 or more held records cannot have another probe note held: that note waits on the phone, with whatever is queued behind it. An active author at the limit can still file valid notes.
 
 ## Audit events
 
@@ -240,27 +257,29 @@ An erased record can still be dismissed, but not with a note ("This record's con
 
 - **The owner's own held records.** Nobody is above the owner, so nobody can decide them. They stay held, visible to the owner.
 - **A contained agency.** Its records stay held until an operator reactivates someone above the author. There is no operator tool for deciding.
-- **Races are untested.** They need two database connections at once. The planned two-connection script must cover `access_changed` (a carer promoted at that moment included), the author lock, and a visit event accepted or sent while another takes its place, while its visit is cancelled, or while its client is erased.
-- **Two members sending the same record id at the same moment** is also for that script. `submit_visit_event` then answers "This record id is already in use"; `submit_probe_note` gives the raw database error (`23505`) instead. The phone keeps its copy either way. The probe's door stays as it is, because it is dropped soon.
+- **Races are untested.** They need two database connections at once. The planned two-connection script must cover `access_changed` (a carer promoted at that moment included), the author lock, and a visit event accepted or sent while another takes its place, while its visit is cancelled, or while its client is erased. The same goes for a task answer; the full list is in [care-tasks.md](care-tasks.md).
+- **Deciding one by one.** A deactivated carer's day can be 80 held records, and there is no "accept all". Phase 2.
+- **A correction whose original was dismissed** can only be dismissed too.
+- **Two members sending the same record id at the same moment** is also for that script. `submit_visit_event` and `submit_task_result` then answer "This record id is already in use"; `submit_probe_note` gives the raw database error (`23505`) instead. The phone keeps its copy either way. The probe's door stays as it is, because it is dropped soon.
 - **The old way in to `sync_probe` is still open.** Signed-in users can still insert there directly, and a note refused there is not put on the shelf. It cannot bypass a note that is already there. The app has used the door since Task 13b, and the table is dropped soon, so that right stays until then. `visit_events` never had such a way in.
-- **A held record with no known client** (an unknown visit) is never touched by an erasure. That is why its location is left out. A **dismiss note** written on such a record would also never be found, so do not write anything about a client there. Decide before real data whether the function should refuse a note in that case.
+- **A held record with no known client** (an unknown visit) is never touched by an erasure. That is why its location, and any text that is not one of our codes, is left out. A **dismiss note** written on such a record would also never be found, so do not write anything about a client there. The planner has decided that the function will refuse a note in that case (Task 18b).
 
 ## Adding a real table
 
 1. Add its name to `held_records_target_table_check`, in a new migration.
 2. Give it its own upload function with the same four results and the same order of checks. Keep the author lock first.
 3. Fill `client_id` on the held row, so erasure finds it. Decide what personal data to leave out when the client is not known.
-4. Check that 4,096 bytes and 100 records are enough.
+4. Check that 4,096 bytes and 500 records are enough. The new door counts every kind of held record of the author.
 5. Give `accept_held_record` its own branch. Until then it refuses the new kind ("This kind of record cannot be accepted yet").
 6. Best: give nobody the right to insert directly, so the door is the fence and no fence trigger is needed (as `visit_events`). If direct inserts must be allowed, the table needs its own writer fence with the same exception for accepted records and the same respect for the shelf. Either way, add a proper `late_entry` column.
-7. Add its reasons for `invalid_record` to this file, the tests, and the guard edits in [ci.md](ci.md). `visit_event_upload_test.sql` is the example to follow.
+7. Add its reasons for `invalid_record` to this file, the tests, and the guard edits in [ci.md](ci.md). `visit_event_upload_test.sql` and `task_result_upload_test.sql` are the examples to follow.
 
 ## When `sync_probe` is dropped
 
 The full checklist is in [sync-probe.md](sync-probe.md). For held records, that task must:
 
 - **Decide what happens to the held rows** with `target_table = 'sync_probe'`. They cannot be deleted, so the value must stay allowed in the check for as long as they exist.
-- Drop or replace `submit_probe_note`, and the probe part of `accept_held_record`. Both fail once the table is gone. The `visit_events` part of accept stays.
+- Drop or replace `submit_probe_note`, and the probe part of `accept_held_record`. Both fail once the table is gone. The `visit_events` and `visit_task_results` parts of accept stay.
 - Rewrite `held_records_test.sql`, `held_record_decisions_test.sql` and `held_records_isolation_test.sql` for visit events where `visit_event_upload_test.sql` does not already cover it, and the held row in `carer_attack_test.sql`.
 
 ## Tests
@@ -268,6 +287,7 @@ The full checklist is in [sync-probe.md](sync-probe.md). For held records, that 
 - `held_records_test.sql` (87): protection, row checks, the upload door, the limits, and who sees what.
 - `held_record_decisions_test.sql` (74): accept, dismiss, decided once, who can decide, the fence (its exception, and the shelf), and erasure.
 - `held_records_isolation_test.sql` (3): the three functions refuse to run outside READ COMMITTED.
-- `visit_event_upload_test.sql` (105) and `visit_events_isolation_test.sql` (1): the same for visit events.
+- `visit_event_upload_test.sql` (106) and `visit_events_isolation_test.sql` (1): the same for visit events.
 - `visit_event_rules_test.sql` (30): held visit events and erasure, among others.
-- `carer_attack_test.sql` (F01, F24 to F27) and `sync_guard_test.sql` (S07) guard the table and its functions.
+- `task_result_upload_test.sql` (69): the same for task answers, with corrections and the limit of 500. `task_result_rules_test.sql` (29): held answers and erasure, among others.
+- `carer_attack_test.sql` (F01, F24 to F28) and `sync_guard_test.sql` (S07) guard the table and its functions.

@@ -45,6 +45,7 @@ Every move between the three is allowed, including `discharged` back to `active`
 ## Who can see clients
 
 - An active coordinator, manager or admin of the agency sees ALL of the agency's clients (agency-wide, not only their branch), for the same reason as the staff directory: cover and "nobody forgotten" need the whole agency.
+- The client's usual care tasks have their own rules: coordinators and above read them agency-wide, carers never do. See [care-tasks.md](care-tasks.md).
 - Carers have **no API read** of clients (decided in Task 16). A carer's phone receives, through the sync stream only, the 11 approved columns of the clients they have any visit with, cancelled ones included (since Task 16b), from the narrow copy `carer_client_details` (migration 25), never from `clients`: never `status`, `responsible_member_id`, `created_at` or `updated_at`. `clients` itself is never published, because PowerSync's first copy of a table reads every column. See [visits.md](visits.md).
 - Deactivated members, other agencies, platform staff and `anon` see nothing.
 
@@ -98,7 +99,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 4. In the SQL editor (or with the service role), run:
    `select private.erase_client('<client id>', 'ERASE-2027-001');`
    It must run under READ COMMITTED (the default).
-5. Check that the client is gone, that a `client.erased` event holds the reference, that no held record still points at the client (`select count(*) from public.held_records where client_id = '<client id>';` gives 0), that no visit is left (`select count(*) from public.visits where client_id = '<client id>';` gives 0; a visit event cannot exist without its visit, so none is left either), and that no copy is left (`select count(*) from public.carer_client_details where client_id = '<client id>';` gives 0).
+5. Check that the client is gone, that a `client.erased` event holds the reference, that no held record still points at the client (`select count(*) from public.held_records where client_id = '<client id>';` gives 0), that no visit is left (`select count(*) from public.visits where client_id = '<client id>';` gives 0; a visit's events, tasks and answers cannot exist without the visit, so none is left either), that no usual task is left (`select count(*) from public.client_tasks where client_id = '<client id>';` gives 0), and that no copy is left (`select count(*) from public.carer_client_details where client_id = '<client id>';` gives 0).
 6. Record the outcome alongside the letter.
 
 ### Rules
@@ -106,12 +107,14 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 - **Never put a name in the reference.** It is kept forever in the audit log.
 - **An erased id is never erased again.** The function refuses any id that already has a `client.erased` event, in any agency, so a delayed retry cannot erase a different record. Operators never insert a client with a chosen id; new clients always get a fresh one.
 - The function takes the agency lock, re-reads the client, deletes everything that points at it (held records are emptied), then the client, and writes `client.erased` (source `operator`, no actor, `details = {"request_ref": ...}`).
-- Held records can point at a client: held visit events do, whenever their visit is known (migration 27). They are **emptied, not deleted** (migration 21): the content, the client link and the dismiss note go; the row stays with its ids, codes and decision. See [held-records.md](held-records.md).
-- **Visit events** (migration 28), the check-ins and check-outs with their locations, are deleted first, then their visits. Nothing else can ever delete a visit event.
-- **A phone that sends after the erasure:** a new event is held without its location, because there is no client left to link it to. It can only be dismissed. One that was already held is recognised, and nothing new is kept. See [visits.md](visits.md).
+- Held records can point at a client: held visit events (migration 27) and held task answers (migration 32) do, whenever their visit is known. They are **emptied, not deleted** (migration 21): the content, the client link and the dismiss note go; the row stays with its ids, codes and decision. See [held-records.md](held-records.md).
+- **The order** (migration 33): the answers to tasks, the visits' tasks, the visit events, the visits, the usual tasks, the carer's copy, and the client last.
+- **Care tasks** (migration 33): the client's usual tasks, the tasks of their visits and every answer are deleted. Nothing else can ever delete them. Their `client_task.*` and `visit_task.*` audit events stay: they never held a label.
+- **Visit events** (migration 28), the check-ins and check-outs with their locations, are deleted before their visits. Nothing else can ever delete a visit event.
+- **A phone that sends after the erasure:** a new event is held without its location, because there is no client left to link it to. A new answer to a task is held too, without a client; it holds only ids and codes. Both can only be dismissed. One that was already held is recognised, and nothing new is kept. See [visits.md](visits.md).
 - **Visits** (migration 23) are deleted with the client, cancelled ones included. Their `visit.*` events stay (ids and codes only).
 - **The carer's copy** in `carer_client_details` (migration 25) is deleted with the client.
-- **Every later task that adds a table with a `client_id` must add it to `erase_client`**, at the `-- ERASE: add every table with a client_id here` marker, children before parents.
+- **Every later task that adds a table with a `client_id` must add it to `erase_client`**, at the `-- ERASE: add every table with a client_id here` marker, children before parents. A table that hangs from a visit has no `client_id`, but must be added there too (as `visit_events`, `visit_tasks` and `visit_task_results`).
 - The audit log keeps the client id and the reference and nothing else. It never held personal data, so nothing in it needs erasing.
 
 ## Protection
@@ -126,7 +129,7 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 
 ## Not built yet
 
-Medical details, key-safe codes, NHS number, next of kin, care plans, family access, rota screens (Phase 2), geocoding. Each comes in its own task.
+Medical details, key-safe codes, NHS number, next of kin, the full care plan (a first list of care tasks exists: [care-tasks.md](care-tasks.md)), family access, rota screens (Phase 2), geocoding. Each comes in its own task.
 
 Contact details, next of kin, allergies and notes: a separate task, each field with a carer yes or no (see [visits.md](visits.md)).
 
@@ -139,5 +142,6 @@ Contact details, next of kin, allergies and notes: a separate task, each field w
 - `client_isolation_test.sql` (1): `set_client_status` refuses to run outside READ COMMITTED, with the generic message.
 - `held_record_decisions_test.sql` (E01 to E10): erasing a client empties their held records and leaves another client's alone.
 - `visit_event_rules_test.sql` (E01 to E12, L01 to L05): erasing a client deletes their visit events, empties the held ones and leaves no location behind, also when a phone sends afterwards.
+- `task_result_rules_test.sql` (E01 to E11, L01 to L04): erasing a client deletes their tasks and answers, empties the held ones and leaves no words about the client behind, also when a phone sends afterwards.
 - `visit_functions_test.sql` (E01 to E05): erasing a client deletes their visits and keeps the events; `sync_guard_test.sql` (S08, S09): the copy's 11 columns; S07: `clients` is never published.
 - `carer_client_details_test.sql` (24): the copy follows its client, nobody reads it through the API, and erasure removes it.
