@@ -381,7 +381,7 @@ The Metro terminal showed one `DEV sync_probe: 23505, already on the server, cou
 | T4b Deactivated while offline | OBSERVATION | Both queued notes refused (`P0001`, writer fence) and dropped by the probe policy: 0 rows, lost. Shown "Uploaded, waiting for confirmation" about 13 to 24 s after reconnect, then the whole list wiped at about 28 s with no message; at restart signed out with "not active in an agency"; sign-in refused (6.25 s). Carer A reactivated by the user; earlier notes came back, the two T4b notes did not | 2026-12-14 |
 | T4b re-run after Task 13b | PASS | Both queued notes held on the server (`author_not_active`), 0 lost; Rejected on the phone about 20 to 23 s after reconnecting, never shown as uploaded; also with the app closed (P4b). Details in section 7 | 2026-12-16 |
 | T5 Restart or crash | PASS | Force-stop, reboot and kill during upload: always signed in again without a sign-in, every queued note kept and stored exactly once (2 + 2 + 8 rows, 0 duplicates, 0 leaks); two real lost answers resolved by 23505; half-typed note lost (expected) | 2026-12-12 |
-| Task 14 Three-day offline (second phone, release build) | Data PASS, session FAIL | About 73 h 20 min offline; 8 of 8 notes stored once, 0 duplicates, 0 held, 0 leaks; uploaded within 4.6 s; same session renewed, no new sign-in; BUT after a force-stop offline the app showed sign-in and could not be used, and online it stayed there until reopened. Details in section 11 | 2026-12-22 |
+| Task 14 Three-day offline (second phone, release build) | Data PASS, session FAIL | Offline between about 73 h and 73 h 20 min (the moment Wi-Fi came back was not recorded); 8 of 8 notes stored once, 0 duplicates, 0 held, 0 leaks; the 8 rows arrived on the server 4.6 s apart, first to last (the time of the restart online was not recorded); same session renewed, no new sign-in; BUT after a force-stop offline the app showed sign-in and could not be used, and online it stayed there until reopened. Details in section 11 | 2026-12-22 |
 
 **Deviations from the brief (agreed with the user, 2026-12-12):**
 
@@ -481,7 +481,7 @@ Offline correctness itself held: across T1 to T5 no record was duplicated or lea
 | Tue 22 Dec 14:23:50.97 to 14:23:55.60 | All 8 `W-` notes arrived, in the order written, 4.6 s first to last (about 0.66 s per note) |
 | Tue 22 Dec 14:28:00 | Server after: 61 notes (+8), 8 `W-`, 11 held |
 
-Offline from `W-Sat-1` to the session renewal: about 73 h 20 min.
+Offline time: at least 73 h 0 min (`W-Sat-1` at 13:00:52 UTC to 14:01:08 UTC, when the phone was still offline during W1) and at most 73 h 20 min (to the session renewal at 14:21:09 UTC). Wi-Fi came back during Stage A at a time that was not recorded.
 
 ### The notes
 
@@ -525,7 +525,7 @@ No Sentry event arrived from the Huawei after the reconnect. The release build h
 
 - The force-stop was done only on Tuesday, before reconnecting. The restart and the note below 15% battery were not done (missed in the instructions). After the force-stop showed sign-in, the restart was skipped because it would show the same.
 - No screen recording; times come from the server.
-- The reconnect came about 1 h 20 min after the 72 hours.
+- The reconnect came between about 1 h and 1 h 20 min after the 72 hours; its exact time was not recorded.
 - Hosted was changed during the test, never for Carer A or Agency A: Task 17 erased and rebuilt Agency B test data and tested as Carer B on the S9; Carer A was signed out on the S9.
 - The build needed the one-line workaround (item 14) and R8 was off (item 15).
 - The quick sync check could not include the checks that need developer buttons.
