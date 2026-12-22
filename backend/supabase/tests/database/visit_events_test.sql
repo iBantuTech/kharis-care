@@ -283,7 +283,7 @@ select is(pg_temp.try(format(
 select is(pg_temp.try(format('delete from public.visit_events where id = %L', pg_temp.u('eA1'))),
   'error:Visit events cannot be changed or deleted',
   'G02 an event cannot be deleted');
-select is(pg_temp.try('truncate public.visit_events'),
+select is(pg_temp.try('truncate public.visit_events cascade'),
   'error:Visit events cannot be changed or deleted',
   'G03 the table cannot be truncated');
 select is(pg_temp.try(pg_temp.del_marked('clA', 'eA1')), 'ok',
