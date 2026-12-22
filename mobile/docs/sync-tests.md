@@ -1,6 +1,6 @@
 # Sync tests: the five Phase 0 tests, with evidence (Task 10)
 
-Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14). T4b was run again after Task 13b (2026-12-16): PASS, see section 7.
+Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14). T4b was run again after Task 13b (2026-12-16): PASS, see section 7. The three-day offline test (Task 14) was run on a second phone from 19 to 22 Dec 2026: data PASS, session recovery FAIL, see section 11.
 
 This is the G1 evidence (Plan 4: "all five sync tests pass on Android"). The G1 decision note (keep or replace Supabase and PowerSync) is written by the planner with the user from this record. A FAIL is a valid result and is recorded in full, never patched quietly.
 
@@ -381,6 +381,7 @@ The Metro terminal showed one `DEV sync_probe: 23505, already on the server, cou
 | T4b Deactivated while offline | OBSERVATION | Both queued notes refused (`P0001`, writer fence) and dropped by the probe policy: 0 rows, lost. Shown "Uploaded, waiting for confirmation" about 13 to 24 s after reconnect, then the whole list wiped at about 28 s with no message; at restart signed out with "not active in an agency"; sign-in refused (6.25 s). Carer A reactivated by the user; earlier notes came back, the two T4b notes did not | 2026-12-14 |
 | T4b re-run after Task 13b | PASS | Both queued notes held on the server (`author_not_active`), 0 lost; Rejected on the phone about 20 to 23 s after reconnecting, never shown as uploaded; also with the app closed (P4b). Details in section 7 | 2026-12-16 |
 | T5 Restart or crash | PASS | Force-stop, reboot and kill during upload: always signed in again without a sign-in, every queued note kept and stored exactly once (2 + 2 + 8 rows, 0 duplicates, 0 leaks); two real lost answers resolved by 23505; half-typed note lost (expected) | 2026-12-12 |
+| Task 14 Three-day offline (second phone, release build) | Data PASS, session FAIL | Offline between about 73 h and 73 h 20 min (the moment Wi-Fi came back was not recorded); 8 of 8 notes stored once, 0 duplicates, 0 held, 0 leaks; the 8 rows arrived on the server 4.6 s apart, first to last (the time of the restart online was not recorded); same session renewed, no new sign-in; BUT after a force-stop offline the app showed sign-in and could not be used, and online it stayed there until reopened. Details in section 11 | 2026-12-22 |
 
 **Deviations from the brief (agreed with the user, 2026-12-12):**
 
@@ -426,6 +427,9 @@ Nothing here was fixed in Task 10 or 10b. The phases are proposals for the plann
 | 10 | Deactivation wipes the phone with no message: about 28 s after reconnecting, every synced record disappeared from the list. Only at the next start-up did the app say "not active in an agency" (T4b) | Ties to the open item "deactivated user with unsent notes". A deactivated carer may still hold records nobody else has | Owner and planner decision first: what happens to a deactivated member's unsent records (kept, sent to a manager, or exported), and what the phone shows. Then the app detects "not active" while running and explains it | Phase 1 decision, before the pilot |
 | 11 | The writer fence's refusals use the general code `P0001` (T4b) | The app cannot tell "your access changed" from any other refusal, so it cannot react to it properly | Give the fence and similar refusals their own error codes (a migration; the owner decides the codes) | Phase 1 backend |
 | 12 | `deactivate_member` and `reactivate_member` have no operator (privileged) path; an operator must act as a manager of the agency (T4b procedure) | Platform staff cannot deactivate someone without taking a manager's identity, and the audit then names that manager as the actor | Decide whether the platform needs an operator-only tool, like `private.discharge_client`, with source `operator` in the audit | Later backend task (owner decision) |
+| 13 | **Offline cold start shows sign-in** (Task 14). After about 3 days offline, a force-stop and reopen showed the sign-in screen and the app could not be used offline. Back online it stayed on sign-in until closed and reopened; then it signed in by itself and uploaded everything. Cause: when the access token has expired and the renewal cannot reach the server, Supabase keeps the saved session but reports "no session" at start-up; `_layout.tsx` treats that as signed out. Notes were kept (the sign-out path refuses to clear unsent notes) | Breaks "never block care": a carer whose phone kills the app after about an hour offline cannot see or record anything until they are online again | At start-up, keep the user in when a saved session exists and only the renewal failed for lack of network. React to a later renewal (or a returning network) without a restart. Prove it with this test (force-stop offline after more than 1 hour) | Before the pilot; soon, as Phase 1 screens depend on it |
+| 14 | **Release builds failed** (Task 14 build): `app.json` had `web.output: "server"`, so the release build also made a server bundle that needs `better-sqlite3`. Worked around with one line in the gitignored `android/app/build.gradle` (`extraPackagerArgs = ["--skip-server", "--max-workers", "2"]`) | Without the workaround no release build can be made | Fixed in Task 17 (`web.output` is now `"single"`); still to do: a release build without the workaround, on a phone other than the one under test | With item 15 |
+| 15 | **R8 never tested** (Task 14): release builds have the Android code shrinker on by default; the Task 14 build turned it off (owner's decision), and op-sqlite ships no R8 rules | A shrinker fault can appear only in a real release, possibly only on a rare path such as a reconnect | One small task: release build with R8 on, then the quick sync check and an offline force-stop | After Task 17 and before the pilot |
 
 **What looks harder than planned.**
 
@@ -436,3 +440,92 @@ Nothing here was fixed in Task 10 or 10b. The phases are proposals for the plann
 (Written 2026-12-14. Since Task 13b a refused record is no longer lost; see the status table above.)
 
 Offline correctness itself held: across T1 to T5 no record was duplicated or leaked, and every record from an active member reached the server exactly once. The only saved record lost was in T4b, by the probe's designed drop. Separately, T5a lost half-typed text that had never been saved, after a force-stop (expected; item 5).
+
+## 11. Three-day offline test (Task 14)
+
+**Why.** Spec 8 and Spec 11: the app must work offline for at least three days, then sync with nothing lost or duplicated (G1 condition C2). The longest test before this was T4a, about 2 hours. This one ran about three days, on a phone away from the laptop, with ordinary use and no developer tools.
+
+**Result.** Data: **PASS**. Session recovery: **FAIL** (fixes list item 13). Every note reached the server exactly once. But the app could not recover the sign-in by itself after an offline cold start.
+
+### Set-up
+
+| Item | Value |
+|---|---|
+| Phone | HUAWEI nova 9 (NAM-LX9), EMUI 13.0.0 (reports Android 12), arm64-v8a, 8 GB. Covers G1 condition C4 only in part: a second brand and a newer Android, but this phone type normally has no Google services (assumed, not checked) |
+| Build | Standalone release build (`app-release.apk`), JavaScript bundled inside, debug keystore, not published. Commit `6e5659f` (last mobile change `f74795a`, Task 15). R8 off (owner's decision; item 15) |
+| Build command | From `mobile\android`: `.\gradlew.bat app:assembleRelease -x lint -x lintVitalRelease -x test "-PreactNativeArchitectures=arm64-v8a" "-Pandroid.enableMinifyInReleaseBuilds=false"` (13 min 18 s). Needed one line in the gitignored `build.gradle` (item 14) |
+| Packages | As in [packages.md](packages.md) at Task 15: Expo ~58.1.4, React Native 0.88.2, `@powersync/react-native` 2.4.1, `@op-engineering/op-sqlite` 18.2.5, `@supabase/supabase-js` 2.120.0 |
+| Backend | Hosted `kharis-care-dev`, migrations 1 to 29, Sync Streams version 6, WebSocket |
+| Login | Carer A (`carer.a@test.local`) |
+| What a release build changes | No developer buttons, no red error boxes, no logs on screen. The `.env.local` values are fixed inside the app at build time |
+
+**Production-bundle check (19 Dec, on the installed APK's own bundle).** 0 hits for the 20 developer-only texts and the old drop policy `sync_probe upload dropped`. Found: `Waiting to upload`, `Rejected means a note was not`, `ingest.de.sentry.io`, `submit_probe_note`. No secret key: the only `sb_secret_` text is the Supabase library checking key types.
+
+**Without the laptop.** With Metro closed and the cable unplugged, the app opened on the sign-in screen and signed in online. Every earlier note showed Saved.
+
+**Quick sync check on this phone (online, 19 Dec): PASS.** `H-1` was Saved online. `H-2` and `H-3`, added offline, survived a force-stop and were Saved 7.19 s after reconnecting (S9: 24 to 42 s). The checks that need developer buttons were not possible.
+
+### Timeline (server times in UTC; Harare is UTC+2)
+
+| When | What |
+|---|---|
+| Sat 19 Dec 12:52:47 | Server before: Carer A active, 53 notes (`H-1` to `H-3` included), 0 `W-` notes, 11 held rows. Session `9bd6cda9…` created at 12:24:58, not yet renewed |
+| Sat 19 Dec 13:00 | Airplane mode on, Wi-Fi off; `W-Sat-1` written. Battery 55% |
+| 19 to 22 Dec | One note each morning and evening, each shown as Waiting to upload. The app was opened from the background each time and never asked for a sign-in |
+| Tue 22 Dec 13:57:55 | Still offline. Server unchanged: 53 notes, 0 `W-`, 11 held |
+| Tue 22 Dec 14:01:08 | `OWNER-W-1` added as Owner A through `submit_probe_note` (outcome stored): another member's note while the phone was offline |
+| Tue 22 Dec, before reconnecting | Force-stop and reopen while offline: **the sign-in screen appeared**, and signing in offline was impossible (item 13). The phone restart was then skipped |
+| Stage A (time not recorded) | With the app open on the sign-in screen, Wi-Fi on: the app did **not** leave the sign-in screen |
+| Tue 22 Dec 14:21:09 | The same session `9bd6cda9…` was renewed. Probably the app's background renewal during Stage A, which the screen ignored (inferred from the times; no recording) |
+| Stage B | Force-stop, then reopen online: signed in at once with no typing, all 8 notes uploaded |
+| Tue 22 Dec 14:23:50.97 to 14:23:55.60 | All 8 `W-` notes arrived, in the order written, 4.6 s first to last (about 0.66 s per note) |
+| Tue 22 Dec 14:28:00 | Server after: 61 notes (+8), 8 `W-`, 11 held |
+
+Offline time: at least 73 h 0 min (`W-Sat-1` at 13:00:52 UTC to 14:01:08 UTC, when the phone was still offline during W1) and at most 73 h 20 min (to the session renewal at 14:21:09 UTC). Wi-Fi came back during Stage A at a time that was not recorded.
+
+### The notes
+
+| Note | Phone time (UTC) | Server time (UTC) | State shown before reconnect | After |
+|---|---|---|---|---|
+| W-Sat-1 | 19 Dec 13:00:52 | 22 Dec 14:23:50.97 | Waiting to upload | Saved |
+| W-Sat-2 | 19 Dec 20:00:57 | 22 Dec 14:23:52.11 | Waiting to upload | Saved |
+| W-Sun-1 | 20 Dec 08:02:27 | 22 Dec 14:23:52.65 | Waiting to upload | Saved |
+| W-Sun-2 | 20 Dec 20:00:15 | 22 Dec 14:23:53.35 | Waiting to upload | Saved |
+| W-Mon-1 | 21 Dec 08:00:35 | 22 Dec 14:23:53.94 | Waiting to upload | Saved |
+| W-Mon-2 | 21 Dec 20:00:27 | 22 Dec 14:23:54.48 | Waiting to upload | Saved |
+| W-Tue-1 | 22 Dec 08:01:13 | 22 Dec 14:23:55.04 | Waiting to upload | Saved |
+| W-Tue-2 | 22 Dec 13:00:55 | 22 Dec 14:23:55.60 | Waiting to upload | Saved |
+
+### Server checks (read-only, after reconnect)
+
+| Check | Result |
+|---|---|
+| Count | 53 before, 61 after: +8, one per note |
+| Every `W-` note present once | Yes, 8 rows |
+| Duplicates (same note and phone time) | None |
+| Held rows | None for `H-` or `W-`; held total unchanged at 11 |
+| Leaks | 0 `W-` notes from anyone else; `OWNER-W-1` is on the server but did **not** reach Carer A's phone |
+| Session | The same session renewed, no new session. The S9's old Carer A session (17 Dec) was gone, which fits the S9 signing Carer A out for Task 17 |
+
+### Why the sign-in screen appeared (item 13)
+
+1. The access token lasts 1 hour. After three days it had long expired.
+2. At a cold start Supabase tries to renew it. Offline, the renewal cannot reach the server.
+3. Supabase (`auth-js` 2.120.0) keeps the saved session for a network failure, but reports "no session" for this start.
+4. `_layout.tsx` takes "no session" as signed out and shows the sign-in screen. The sign-out path refuses to clear unsent notes, so all 8 stayed on the phone, with the record of whose they were.
+5. Online, Supabase renewed the session in the background, but the screen reacts only to sign-in events, so it stayed on sign-in. A fresh start found a valid session and went straight in.
+
+During the three days the phone kept the app running in the background, so there was no cold start. T5a passed on the S9 because its token was still fresh.
+
+### Sentry
+
+No Sentry event arrived from the Huawei after the reconnect. The release build has no safe test trigger. The planned alert-email test on the plain free plan (Mon 21 Dec, from the S9's debug build) was not run; it is still open.
+
+### Deviations from the brief
+
+- The force-stop was done only on Tuesday, before reconnecting. The restart and the note below 15% battery were not done (missed in the instructions). After the force-stop showed sign-in, the restart was skipped because it would show the same.
+- No screen recording; times come from the server.
+- The reconnect came between about 1 h and 1 h 20 min after the 72 hours; its exact time was not recorded.
+- Hosted was changed during the test, never for Carer A or Agency A: Task 17 erased and rebuilt Agency B test data and tested as Carer B on the S9; Carer A was signed out on the S9.
+- The build needed the one-line workaround (item 14) and R8 was off (item 15).
+- The quick sync check could not include the checks that need developer buttons.
