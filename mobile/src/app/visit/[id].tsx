@@ -52,6 +52,12 @@ import {
 // is open (the owner's decision, 2026-12-22). A restart may ask once more.
 const askedToCheckIn = new Set<string>();
 
+// The time of a tap or a finished save. Outside the screen, so React's lint
+// rule does not take it for a value read while drawing.
+function timeNow(): number {
+  return Date.now();
+}
+
 export default function VisitScreen() {
   const colors = useColors();
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -96,6 +102,15 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
   useEffect(() => {
     latestVisit.current = visit;
   }, [visit]);
+  // False once the carer has left this visit: a save that finishes later must
+  // not ask about a visit they are no longer looking at (CodeRabbit, 2026-12-24).
+  const stillOpen = useRef(false);
+  useEffect(() => {
+    stillOpen.current = true;
+    return () => {
+      stillOpen.current = false;
+    };
+  }, []);
   useNearMarks(visit, identity);
 
   const checkedIn = visit.kinds.has('check_in');
@@ -136,18 +151,28 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
   }
 
   // Asks first only when the tap may be a mistake: a check-in cannot be
-  // taken back. The carer can always go on.
-  function checkIn() {
-    const question = cancelled
-      ? 'This visit was cancelled. Check in anyway?'
-      : otherDay
-        ? `${plannedFor} Check in anyway?`
-        : null;
+  // taken back. The carer can always go on. Takes the visit to judge, so a
+  // later tap can pass the newest one (CodeRabbit, 2026-12-24).
+  function askThenCheckIn(v: Visit) {
+    const at = timeNow();
+    const vOtherDay =
+      v.start !== null &&
+      (daysFromToday(v.start, at) > 0 || daysFromToday(v.end ?? v.start, at) < 0);
+    const question =
+      v.cancelled_at !== null
+        ? 'This visit was cancelled. Check in anyway?'
+        : vOtherDay
+          ? `This visit is planned for ${shortDay(v.start ?? at)}. Check in anyway?`
+          : null;
     if (!question) return void record(['check_in']);
     Alert.alert('Check in', question, [
       { text: 'Go back', style: 'cancel' },
       { text: 'Check in anyway', onPress: () => record(['check_in']) },
     ]);
+  }
+
+  function checkIn() {
+    askThenCheckIn(visit);
   }
 
   function checkOut() {
@@ -177,15 +202,26 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
   // After an answer or a note was saved (Task 18c). Asks, never guesses: the
   // check-in is the carer's own tap, now, with the location as usual.
   function afterRecord() {
+    if (!stillOpen.current) return;
     const newest = latestVisit.current;
-    if (askedToCheckIn.has(newest.id) || !asksToCheckInFirst(newest, newest.kinds, Date.now())) {
+    if (askedToCheckIn.has(newest.id) || !asksToCheckInFirst(newest, newest.kinds, timeNow())) {
       return;
     }
     askedToCheckIn.add(newest.id);
     Alert.alert('Check in', CHECK_IN_FIRST_QUESTION, [
       { text: CHECK_IN_FIRST_NO, style: 'cancel' },
-      { text: CHECK_IN_FIRST_YES, onPress: () => record(['check_in']) },
+      { text: CHECK_IN_FIRST_YES, onPress: checkInFromQuestion },
     ]);
+  }
+
+  // "Check in now" judges the visit as it is at the tap: it may have been
+  // cancelled, checked in elsewhere, or the day may have changed while the
+  // question was open. The saved answer or note is never touched.
+  function checkInFromQuestion() {
+    if (!stillOpen.current) return;
+    const newest = latestVisit.current;
+    if (newest.kinds.has('check_in') || newest.kinds.has('check_out')) return;
+    askThenCheckIn(newest);
   }
 
   function openMaps() {
