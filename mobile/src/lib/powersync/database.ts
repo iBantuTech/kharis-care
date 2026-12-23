@@ -63,6 +63,11 @@ export class SavingClosedError extends Error {
 // Runs one save, unless the gate is closed.
 async function saveThroughGate<T>(save: () => Promise<T>): Promise<T> {
   if (gateClosed) throw new SavingClosedError();
+  return countSave(save);
+}
+
+// Counts a save while it runs, so closing the gate waits for it.
+async function countSave<T>(save: () => Promise<T>): Promise<T> {
   savesInProgress++;
   try {
     return await save();
@@ -320,16 +325,19 @@ export async function saveVisitNote(input: {
 // --- Drafts of notes (Task 18c, G1 condition C3) -----------------------------
 // What is being typed, saved as it is typed. One per user and visit.
 
-// Replaces the user's draft for this visit. Empty words remove it. Skipped
-// while signing out: the sign-out has already asked about drafts.
+// Replaces the user's draft for this visit. Empty words remove it.
+// Skipped only once the user chose "Delete and sign out": their drafts go
+// anyway. When the app signs someone out, the last save still lands (drafts
+// are kept hidden for that user), and closing the gate waits for a save
+// already under way (CodeRabbit, 2026-12-24).
 export async function saveDraft(input: {
   userId: string;
   visitId: string;
   corrects: string | null;
   body: string;
 }): Promise<void> {
-  if (gateClosed) return;
-  await db.writeTransaction(async (tx) => {
+  if (signOutChosen) return;
+  await countSave(() => db.writeTransaction(async (tx) => {
     await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
       input.userId,
       input.visitId,
@@ -340,7 +348,7 @@ export async function saveDraft(input: {
        VALUES (uuid(), ?, ?, ?, ?, ?)`,
       [input.userId, input.visitId, input.corrects, input.body, new Date().toISOString()],
     );
-  });
+  }));
 }
 
 // "Delete this unsaved note?" answered yes.
