@@ -79,9 +79,10 @@ Only the carer's own notes reach the phone, so a colleague's notes are never sho
 
 - **Saved** in the phone-only table `note_drafts`: half a second after the last key press, at once when the app goes to the background, when the carer taps outside the box, and when the visit screen closes.
 - **Restored** when the carer opens that visit again: the box opens with the words, a new note or a correction as it was.
-- **Removed** in the same step that saves the note, after any draft save still waiting has finished: a draft can never come back after its note was saved. **Cancel** with words asks "Delete this unsaved note?" (**Keep writing** / **Delete**).
+- **Removed** in the same step that saves the note, after any draft save still waiting has finished: a draft can never come back after its note was saved. **Cancel** with words asks "Delete this unsaved note?" (**Keep writing** / **Delete**). The box closes only when the draft was really deleted; otherwise it stays open with "This note could not be deleted on the phone. Please try again."
+- **Before a note is saved,** any draft save still waiting is written first, so if saving fails the newest words are kept.
 - **At the carer's own sign-out:** "You have a note you have not saved. Delete it and sign out?" (or "You have N notes ..."), with **Go back** and **Delete and sign out** (the owner's decision, 2026-12-22; there is no "keep" choice, so no note words stay on a signed-out phone). A draft never greys out the Sign out button.
-- **When the app signs someone out** (for example they were deactivated), drafts are kept hidden for that same user. When a different person signs in on the phone, they are deleted without blocking that person, or a deactivated carer's phone could never be used again.
+- **When the app signs someone out** (for example they were deactivated), drafts are kept hidden for that same user. When a different person signs in on the phone, they are deleted without blocking that person, or a deactivated carer's phone could never be used again. They are deleted only after the server has confirmed that person is an active member: a refused sign-in, or one while the server is down, deletes nothing.
 
 A draft is not a record: it never uploads and never blocks anything.
 
@@ -194,7 +195,9 @@ Tests (`npm test`): `note-rules.test.ts`, `task-rules.test.ts`, `location-reason
 - **"Text removed" is invisible to the phone** (section 6).
 - **An emoji made of joined pieces** (some family or skin-tone emoji) may lose its last pieces when it lands exactly at the limit. The note is still valid.
 - **A deactivated carer's draft** stays hidden on the phone and is deleted when someone else signs in (section 4).
-- **The search ending `no_provider`** is proven only on a phone without Google services (V37, the Huawei).
+- **A note held without its words (must be fixed before real data; planner decision).** When the server does not know a note's visit, it keeps the note without its words, and the phone says "please tell your manager what you wrote". But Other records never shows the words, the visit screen is gone, and a sign-out the carer taps deletes the phone's copy, which may then be the only copy. Options: let Other records open a held note's words, or treat such a note like "not sent" so it blocks sign-out (a change to the Task 13b rule). Found by CodeRabbit, 23 Dec 2026.
+- **Installing an older build** while answers or notes wait to upload loses them: an older build does not know these tables and drops them from the queue. Sign out first (the same rule as Task 17 and Task 13b).
+- **The search ending `no_provider`** is not proven. The Huawei (no Google services, V37) proved the fallback to Android's own location, but a phone that has Android's own location never reaches `no_provider`.
 - **Every phone test needs the hosted push** of migrations 30 to 38, the grants and the deployed streams. Before that, the server has no answer or note door: an answer then waits in the queue and **holds up everything behind it, check-ins included** (it is never lost). Do not put this build on a phone used for anything else before the push.
 - Carried over: the phone cannot learn a manager's decision on a held record (Phase 1 screens); nothing alerts a carer when tasks change (phone them for anything urgent); a note does not block cancelling a visit while an answer does (Phase 2).
 
@@ -370,7 +373,7 @@ select 'note', n.id, n.corrects, left(n.body, 30), n.occurred_at, n.received_at
  order by received_at;
 ```
 
-*Expect:* the check-in first, then 4 answers and 3 notes, no row twice; `received_at` follows the order they were made; each correction's `corrects` is the id of a row above it. Nothing new in held records.
+*Expect:* the check-in usually first (an answer made during its location search may arrive before it, section 6), 4 answers and 3 notes, no row twice; `received_at` follows the order they were made; each correction's `corrects` is the id of a row above it. Nothing new in held records.
 
 **V33. A rejected answer and a rejected note.** Follow the steps in this order; do not force-stop the app until step 6.
 
@@ -438,7 +441,7 @@ select e.visit_id, e.kind, e.location_unavailable, x.device_id, x.location_reaso
 
 ### Results
 
-Run on 23 Dec 2026 on the S9 (SM-G960U1, Android 10, development build) as Carer B, Fake GPS at 51.5, -0.12; each check screen-recorded. Fake data: Test Client B3, six tasks, seven visits.
+Run on 23 Dec 2026 on the S9 (SM-G960U1, Android 10, development build) as Carer B, Fake GPS at 51.5, -0.12; each check screen-recorded. Fake data: Test Client B3, six tasks, seven visits. V37 and V38 were run late on 23 Dec 2026 on the Huawei as Carer A, after the review fixes (Test Client A3, three tasks, two visits).
 
 | Check | What | Result |
 |---|---|---|
@@ -459,8 +462,8 @@ Run on 23 Dec 2026 on the S9 (SM-G960U1, Android 10, development build) as Carer
 | V34 | Sign-out with a draft and with records waiting | PASS: "You have 2 notes you have not saved" (a second draft was open on another visit); Go back keeps the draft; Sign out dimmed while an answer waited; Delete and sign out, then sign in: draft gone, records back |
 | V35 | `is_mock`, `location_reason`, install id | PASS: V35a check-in position and is_mock true; V35a check-out permission_denied; V35b check-in location_off; one device_id on all three |
 | V36 | Production-bundle check | PASS: 24 developer-only texts 0 files; 7 carer texts found, "Correct this note" included |
-| V37 | The Huawei | DEFERRED: waiting for the Huawei (the only phone without Google services); runs on a small follow-up branch |
-| V38 | Carer A | DEFERRED: with V37; may run on any second phone (a borrowed moto g22, Android 12 with Google services, was checked on 23 Dec) |
+| V37 | The Huawei | PASS: HUAWEI nova 9 (NAM-LX9), Android 12, security patch 5 Dec 2021, Google services checked absent; release build of this branch with R8 on; Carer A; Fake GPS pinned at 0, 0. Check-in made offline; Android's fused provider gave the mock position (checked with `dumpsys location` before going online). Server: position 0, 0, accuracy 10, `location_reason` empty, `is_mock` true, a new device id. `no_provider` is not proven (it needs a phone with no location provider at all) |
+| V38 | Carer A | PASS: same phone and build, Carer A, Test Client A3: V20 groups and order, V21 Done and Saved, V29 draft back after a force-stop, then Saved. Server: 1 answer and 1 note |
 
 ### Findings from the run
 
@@ -472,6 +475,8 @@ None of these is a failure; they go to the Phase 1 screens list unless the plann
 - A **Rejected** answer still offers **Change**. A change would point at an answer the server never filed, so it would be held as invalid_record (nothing lost, a second rejection). Suggestion: offer "Answer again" instead.
 - A running app is not told that the carer was deactivated: the visits leave the phone and the records show Rejected, but there is no sign-out until the next start (Task 13b open item d).
 - A sign-out the carer taps clears the phone's copies of rejected records; the server keeps them (Task 13b rule). A carer then no longer sees them.
+- The first release build with **R8** on (Android's code shrinker) worked on the Huawei: sign-in, sync, check-in, answer, note and draft. One good sign only; the R8 test itself (sync-tests.md fixes list 15) stays open.
+- **Mock location without Google:** Fake GPS warns that it needs Google services, yet it does mock Android's GPS and network providers; it cannot set a position there, so it stays at 0, 0. Huawei's own maps ignore the mock and show the real place. Lesson: on a phone without Google, check `adb shell dumpsys location` for `mock` on the fused provider before letting anything upload.
 
 ### Start again from zero
 

@@ -154,7 +154,7 @@ The tables of Task 18c (`visit_tasks`, `visit_task_results`, `visit_notes`, `hel
 
 `expo-location` ~58.0.24, through its newer half, `expo-location/next`, which is a **beta**.
 
-**Google services.** The older half always uses Google's location service on Android, so it would fail on a phone without it. The newer half tries Google first and falls back to Android's own location. This was read in the package's source. On a phone it is proven only when the checklist items V14 and V17 pass.
+**Google services.** The older half always uses Google's location service on Android, so it would fail on a phone without it. The newer half tries Google first and falls back to Android's own location. This was read in the package's source. On a phone it is proven only when the checklist items V14 and V17 pass (V17 passed on 23 Dec 2026 on the Huawei).
 
 **How a search ended (Task 18c).** The search also reports why it found nothing (permission refused, location off, timed out, no provider, an error), and keeps the position's "mocked" flag, for the extras. The package's error callback is used now, but only remembered: it never stops the search, because a position may still arrive in time.
 
@@ -202,7 +202,7 @@ The line looks again when the app is opened, and on Android also when the panel 
 
 This section is complete: every instruction and every SQL block for the test is here, in the order you need it. Plan about one hour.
 
-**It continues at V20 in [tasks-and-notes.md](tasks-and-notes.md), section 11** (Task 18c). V17 and V18 below are still waiting; they are run as V37 and V38 there.
+**It continues at V20 in [tasks-and-notes.md](tasks-and-notes.md), section 11** (Task 18c). V17 and V18 below were run as V37 and V38 there, and passed on 23 Dec 2026.
 
 A first run on 19 Dec 2026 passed V1 to V6 and V15. The owner then reset the test data and ran the whole list again on 20 Dec, with a screen recording. The results table is for that run. What it did not prove is repeated in part 6.
 
@@ -589,8 +589,8 @@ select h.reason_code, h.status, h.payload->>'kind' as kind,
 | V14 | Without Google | PASS. Found the position without Google |
 | V15 | "Check out now?" | PASS (19 Dec, and again on 20 Dec, after the repeat, with one visit that had already ended) |
 | V16 | The production-bundle check ([packages.md](packages.md), section 4), with Metro stopped | PASS (20 Dec): every developer-only text gives 0 files; the carer's texts are found |
-| V17 | A check-in on the Huawei | WAITING, after Tue 22 Dec |
-| V18 | The list and a check-in as Carer A | WAITING, after Tue 22 Dec |
+| V17 | A check-in on the Huawei | PASS (as V37 in tasks-and-notes.md): HUAWEI nova 9 without Google services, release build; the check-in got its position from Android's own location (mock, 0, 0), Saved |
+| V18 | The list and a check-in as Carer A | PASS (as V37 and V38): Carer A saw the list, checked in, answered a task and saved a note on the Huawei |
 | V19 | Check out again | PASS (20 Dec) |
 
 ### Start again from zero

@@ -11,7 +11,7 @@
 // note.
 
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
@@ -90,6 +90,12 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
   // Goes up by one when a task's "Add a note" is tapped.
   const [noteRequest, setNoteRequest] = useState(0);
   const records = useVisitRecords(visit.id, identity);
+  // The newest visit, for code that runs after a save has finished: sync may
+  // have cancelled it or brought a check-in meanwhile (CodeRabbit, 2026-12-23).
+  const latestVisit = useRef(visit);
+  useEffect(() => {
+    latestVisit.current = visit;
+  }, [visit]);
   useNearMarks(visit, identity);
 
   const checkedIn = visit.kinds.has('check_in');
@@ -171,10 +177,11 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
   // After an answer or a note was saved (Task 18c). Asks, never guesses: the
   // check-in is the carer's own tap, now, with the location as usual.
   function afterRecord() {
-    if (askedToCheckIn.has(visit.id) || !asksToCheckInFirst(visit, visit.kinds, Date.now())) {
+    const newest = latestVisit.current;
+    if (askedToCheckIn.has(newest.id) || !asksToCheckInFirst(newest, newest.kinds, Date.now())) {
       return;
     }
-    askedToCheckIn.add(visit.id);
+    askedToCheckIn.add(newest.id);
     Alert.alert('Check in', CHECK_IN_FIRST_QUESTION, [
       { text: CHECK_IN_FIRST_NO, style: 'cancel' },
       { text: CHECK_IN_FIRST_YES, onPress: () => record(['check_in']) },

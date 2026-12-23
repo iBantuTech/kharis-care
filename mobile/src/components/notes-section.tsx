@@ -42,6 +42,7 @@ const STATUS_TONES: Record<EventStatus, Tone> = {
 
 const NOT_SAVED =
   'This could not be saved on the phone. Please try again. If it happens again, tell your manager.';
+const NOT_DELETED = 'This note could not be deleted on the phone. Please try again.';
 
 // The open box: a new note (corrects null) or a correction of a note.
 type Editor = { corrects: string | null; text: string };
@@ -147,20 +148,31 @@ export function NotesSection(props: {
     setEditor({ corrects, text });
   }
 
-  async function close() {
+  // hasWords: the box held words, so the box closes only once its draft is
+  // really gone; otherwise it would come back (CodeRabbit, 2026-12-23). A
+  // blank draft is never restored, so a blank box closes either way.
+  async function close(hasWords: boolean) {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     await draftWrites.current;
-    await deleteDraft({ userId, visitId }).catch(() => {});
+    try {
+      await deleteDraft({ userId, visitId });
+    } catch {
+      if (hasWords) {
+        setProblem(NOT_DELETED);
+        return;
+      }
+    }
+    setProblem(null);
     setEditor(null);
   }
 
   function cancel() {
     if (!editor) return;
-    if (editor.text.trim() === '') return void close();
+    if (editor.text.trim() === '') return void close(false);
     Alert.alert('Your note', 'Delete this unsaved note?', [
       { text: 'Keep writing', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => void close() },
+      { text: 'Delete', style: 'destructive', onPress: () => void close(true) },
     ]);
   }
 
@@ -171,9 +183,10 @@ export function NotesSection(props: {
     setSaving(true);
     setProblem(null);
     try {
-      // Any draft save still waiting first, so none can follow the note.
-      if (timer.current) clearTimeout(timer.current);
-      timer.current = null;
+      // Any draft save still waiting is written now, not dropped: if saving
+      // the note fails, the newest words are kept (CodeRabbit, 2026-12-23).
+      // All draft saves finish first, so none can follow the note.
+      if (timer.current) writeDraftNow();
       await draftWrites.current;
       await saveVisitNote({
         userId,

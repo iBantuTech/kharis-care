@@ -11,6 +11,8 @@
 // not sent), nobody else may sign in on it (the user's decision,
 // 2026-12-12). The copy is deleted only after the local data was cleared,
 // and it stays while rejected notes are kept for that user (Task 13b).
+// A different user is checked online first; the phone is cleared for them
+// only once they are known to be an active member (Task 18c review).
 
 import * as SecureStore from 'expo-secure-store';
 
@@ -74,8 +76,8 @@ export async function clearIdentity(): Promise<void> {
 }
 
 // Online lookup of the user's active membership. RLS lets every member
-// read their own row.
-async function fetchIdentity(userId: string): Promise<Identity> {
+// read their own row. Saves nothing (saveIdentity does).
+async function lookUpIdentity(userId: string): Promise<Identity> {
   const { data, error, status } = await supabase
     .from('memberships')
     .select('id, agency_id, status')
@@ -90,11 +92,14 @@ async function fetchIdentity(userId: string): Promise<Identity> {
   const active = (data ?? []).filter((row) => row.status === 'active');
   if (active.length !== 1) throw new IdentityError('not_active');
 
-  const identity: Identity = {
+  return {
     userId,
     membershipId: active[0].id,
     agencyId: active[0].agency_id,
   };
+}
+
+async function saveIdentity(identity: Identity): Promise<Identity> {
   await SecureStore.setItemAsync(STORE_KEY, JSON.stringify(identity));
   return identity;
 }
@@ -107,16 +112,22 @@ export async function resolveIdentity(userId: string): Promise<Identity> {
   if (cached && cached.userId !== userId) {
     // The phone still holds the previous user's data.
     if ((await onlyOnPhoneCount()) > 0) throw new IdentityError('other_user_notes');
+    // Check the new user BEFORE anything is deleted: if they are refused, or
+    // the server cannot be reached, nobody took over, and the previous
+    // user's drafts and rejected copies stay (CodeRabbit, 2026-12-23).
+    const next = await lookUpIdentity(userId);
     // Nothing would be lost: clear it all, the previous user's rejected
-    // notes included (the server holds those), so this user starts empty.
+    // notes and drafts included (the server holds the rejected records), so
+    // this user starts empty. clearLocalData still refuses if a record waits.
     await clearLocalData({ keepHeld: false });
     await clearIdentity();
+    return saveIdentity(next);
   }
 
   const sameUserCopy = cached && cached.userId === userId ? cached : null;
 
   try {
-    return await fetchIdentity(userId);
+    return await saveIdentity(await lookUpIdentity(userId));
   } catch (e) {
     // Offline or server unreachable: the saved copy for this same user is
     // good enough. Never for a first sign-in.
