@@ -5,16 +5,31 @@
 // Nothing here ever stops a carer. Every question has a way to go on, and a
 // missing location is never in the way. A tap is saved at once; the location
 // is looked for afterwards (lib/visits/record-event.ts).
-// Nothing on this screen is logged: no name, address or position.
+// Since Task 18c: the visit's tasks and the carer's notes, under the buttons
+// (components/task-list.tsx, components/notes-section.tsx).
+// Nothing on this screen is logged: no name, address, position, task label or
+// note.
 
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, AppState, Linking, Platform, ScrollView, Text, View } from 'react-native';
+import {
+  Alert,
+  AppState,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EventLine, StateWord } from '@/components/event-line';
 import { LocationLine } from '@/components/location-line';
+import { NotesSection } from '@/components/notes-section';
 import { SyncStatus } from '@/components/sync-panel';
+import { TaskList } from '@/components/task-list';
 import { Button, layout, Notice, ScreenHeader, useColors } from '@/components/ui';
 import type { Identity } from '@/lib/identity';
 import { SavingClosedError } from '@/lib/powersync/database';
@@ -22,8 +37,20 @@ import { LOCATION_CHECK_EVERY_MS } from '@/lib/visits/constants';
 import { birthDate, dayName, daysFromToday, shortDay, timeRange } from '@/lib/visits/format';
 import { mapsLink } from '@/lib/visits/maps';
 import { lookWhereWeAre, markIfNear, recordTap } from '@/lib/visits/record-event';
+import { useVisitRecords } from '@/lib/visits/use-visit-records';
 import { useIdentity, useNow, useVisitData, type Visit } from '@/lib/visits/use-visits';
-import { type EventKind, offersLateCheckIn } from '@/lib/visits/visit-rules';
+import {
+  asksToCheckInFirst,
+  CHECK_IN_FIRST_NO,
+  CHECK_IN_FIRST_QUESTION,
+  CHECK_IN_FIRST_YES,
+  type EventKind,
+  offersLateCheckIn,
+} from '@/lib/visits/visit-rules';
+
+// Visits already asked "You have not checked in. Check in now?" while the app
+// is open (the owner's decision, 2026-12-22). A restart may ask once more.
+const askedToCheckIn = new Set<string>();
 
 export default function VisitScreen() {
   const colors = useColors();
@@ -35,20 +62,23 @@ export default function VisitScreen() {
 
   return (
     <SafeAreaView style={[layout.screen, { backgroundColor: colors.background }]}>
-      <ScrollView contentContainerStyle={layout.content}>
-        <ScreenHeader
-          title={visit?.display_name ?? 'Visit'}
-          onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-        />
-        {visit && identity && loaded ? (
-          <VisitDetails visit={visit} identity={identity} now={now} />
-        ) : (
-          <Text style={[layout.text, { color: colors.text }]}>
-            {loaded ? 'This visit is no longer on this phone.' : 'Loading your visits'}
-          </Text>
-        )}
-        <SyncStatus identity={identity} />
-      </ScrollView>
+      {/* The note box must stay above the keyboard (as on the sign-in screen). */}
+      <KeyboardAvoidingView style={styles.flex} behavior="padding">
+        <ScrollView contentContainerStyle={layout.content} keyboardShouldPersistTaps="handled">
+          <ScreenHeader
+            title={visit?.display_name ?? 'Visit'}
+            onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          />
+          {visit && identity && loaded ? (
+            <VisitDetails visit={visit} identity={identity} now={now} />
+          ) : (
+            <Text style={[layout.text, { color: colors.text }]}>
+              {loaded ? 'This visit is no longer on this phone.' : 'Loading your visits'}
+            </Text>
+          )}
+          <SyncStatus identity={identity} />
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -57,6 +87,9 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
   const colors = useColors();
   const [problem, setProblem] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Goes up by one when a task's "Add a note" is tapped.
+  const [noteRequest, setNoteRequest] = useState(0);
+  const records = useVisitRecords(visit.id, identity);
   useNearMarks(visit, identity);
 
   const checkedIn = visit.kinds.has('check_in');
@@ -135,6 +168,19 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
     );
   }
 
+  // After an answer or a note was saved (Task 18c). Asks, never guesses: the
+  // check-in is the carer's own tap, now, with the location as usual.
+  function afterRecord() {
+    if (askedToCheckIn.has(visit.id) || !asksToCheckInFirst(visit, visit.kinds, Date.now())) {
+      return;
+    }
+    askedToCheckIn.add(visit.id);
+    Alert.alert('Check in', CHECK_IN_FIRST_QUESTION, [
+      { text: CHECK_IN_FIRST_NO, style: 'cancel' },
+      { text: CHECK_IN_FIRST_YES, onPress: () => record(['check_in']) },
+    ]);
+  }
+
   function openMaps() {
     const link = mapsLink(visit, Platform.OS === 'ios' ? 'ios' : 'android');
     if (!link) return;
@@ -197,6 +243,27 @@ function VisitDetails({ visit, identity, now }: { visit: Visit; identity: Identi
         />
       ) : null}
 
+      <TaskList
+        identity={identity}
+        visitId={visit.id}
+        groups={records.groups}
+        onSaved={afterRecord}
+        onAddNote={() => setNoteRequest((count) => count + 1)}
+      />
+      <NotesSection
+        identity={identity}
+        visitId={visit.id}
+        loaded={records.loaded}
+        notes={records.notes}
+        draft={records.draft}
+        now={now}
+        openRequest={noteRequest}
+        onSaved={afterRecord}
+      />
+
+      <Text accessibilityRole="header" style={[layout.section, { color: colors.text }]}>
+        Client
+      </Text>
       <View style={[layout.box, { borderColor: colors.border }]}>
         {visit.display_name === null ? (
           <Text style={text}>Client details not on this phone yet</Text>
@@ -250,3 +317,7 @@ function useNearMarks(visit: Visit, identity: Identity) {
     }, [open, latitude, longitude, checkedInAt, id, userId]),
   );
 }
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+});

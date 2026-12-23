@@ -103,3 +103,50 @@ describe('nothing is wrong with the record: try again', () => {
     );
   });
 });
+
+describe('the answer and note doors (Task 18c)', () => {
+  // submit_task_result and submit_visit_note: backend/docs/care-tasks.md and
+  // backend/docs/visit-notes.md. The same answers as the other doors.
+  test('filed and held, with each of their five reasons', () => {
+    for (const outcome of ['stored', 'duplicate'] as const) {
+      assert.deepEqual(answer({ outcome, reason_code: null }), { kind: 'done', outcome });
+    }
+    for (const reason of [
+      'author_not_active',
+      'access_changed',
+      'agency_contained',
+      'visit_not_assigned',
+      'invalid_record',
+    ]) {
+      for (const outcome of ['held', 'already_held']) {
+        assert.deepEqual(answer({ outcome, reason_code: reason }), { kind: 'held', reason, known: true });
+      }
+    }
+  });
+
+  test('retry later', () => {
+    for (const message of [
+      'Too many records are waiting for a decision; this one will be sent again later',
+      'You must be signed in to send a record',
+    ]) {
+      assert.deepEqual(refusal(message), { kind: 'retry' }, message);
+    }
+  });
+
+  test('never retry: not sent, kept on the phone', () => {
+    for (const message of [
+      'You are not a member of an agency',
+      'You can only send records as yourself, in your own agency',
+      'A record id is required',
+      'This record is too large to send',
+      'This record id is already in use',
+    ]) {
+      assert.deepEqual(refusal(message), { kind: 'not_sent', known: true }, message);
+    }
+  });
+
+  test('the door is not on the server yet: try again, never lost', () => {
+    assert.deepEqual(refusal('Could not find the function', 'PGRST202', 404), { kind: 'retry' });
+    assert.deepEqual(refusal('Could not find the function', 'PGRST202', 400), { kind: 'retry' });
+  });
+});

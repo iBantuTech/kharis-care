@@ -34,3 +34,21 @@ export const NEAR_CLIENT_M = 500;
 // While a visit is open, look for a location at most this often. After
 // "Not now", "Check out now?" also waits at least this long.
 export const LOCATION_CHECK_EVERY_MS = 5 * 60_000;
+
+// --- Notes (Task 18c) ---------------------------------------------------------
+
+// The server's limits for one note (backend/docs/visit-notes.md, "The byte
+// rule"). Both must match the server exactly: never raise them here alone, or
+// a note could be held as too long. The phone stops the typing at whichever
+// comes first (note-rules.ts).
+
+// Whole characters, as Postgres counts them: an emoji is one.
+export const NOTE_MAX_CHARS = 1500;
+
+// Bytes as the words are sent: UTF-8, written as JSON, without the two quote
+// marks. A line break, quote mark or backslash counts two, an emoji four.
+export const NOTE_MAX_BYTES = 3000;
+
+// The draft of a note is saved on the phone this long after the last key
+// press (and at once when the app goes to the background).
+export const DRAFT_SAVE_DELAY_MS = 500;

@@ -2,15 +2,22 @@
 // screens. The rules are those of the notes screen, now for every kind of
 // record (mobile/docs/held-notes.md):
 // - signing out is blocked while anything exists only on this phone;
-// - rejected records the server holds do not block it.
+// - rejected records the server holds do not block it;
+// - a note being typed (a draft) never blocks it, but the user is asked
+//   before it is deleted (Task 18c, the owner's decision, 2026-12-22).
 // Nothing here is logged.
 
 import { useQuery, useStatus } from '@powersync/react-native';
 import { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Alert, Text, View } from 'react-native';
 
 import type { Identity } from '@/lib/identity';
-import { prepareSignOut, startSync, waitingUploadCount } from '@/lib/powersync/database';
+import {
+  draftCount,
+  prepareSignOut,
+  startSync,
+  waitingUploadCount,
+} from '@/lib/powersync/database';
 import { supabase } from '@/lib/supabase';
 import { clockTime } from '@/lib/visits/format';
 
@@ -19,11 +26,16 @@ import { Button, layout, Notice, useColors } from './ui';
 // Changes whenever a record is added, arrives, or is rejected.
 const COUNTS_SQL = `
   SELECT (SELECT count(*) FROM visit_events) + (SELECT count(*) FROM pending_events)
-           + (SELECT count(*) FROM sync_probe) AS records,
+           + (SELECT count(*) FROM sync_probe) + (SELECT count(*) FROM visit_task_results)
+           + (SELECT count(*) FROM visit_notes) + (SELECT count(*) FROM note_drafts) AS records,
          (SELECT count(*) FROM held_events WHERE user_id = ?1)
-           + (SELECT count(*) FROM held_notes WHERE user_id = ?1) AS rejected,
+           + (SELECT count(*) FROM held_notes WHERE user_id = ?1)
+           + (SELECT count(*) FROM held_task_results WHERE user_id = ?1)
+           + (SELECT count(*) FROM held_visit_notes WHERE user_id = ?1) AS rejected,
          (SELECT count(*) FROM held_events WHERE state = 'not_sent')
-           + (SELECT count(*) FROM held_notes WHERE state = 'not_sent') AS not_sent`;
+           + (SELECT count(*) FROM held_notes WHERE state = 'not_sent')
+           + (SELECT count(*) FROM held_task_results WHERE state = 'not_sent')
+           + (SELECT count(*) FROM held_visit_notes WHERE state = 'not_sent') AS not_sent`;
 
 type Counts = { records: number; rejected: number; not_sent: number };
 
@@ -94,7 +106,26 @@ export function SignOut({ identity }: { identity: Identity | null }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
+  // Asks first when a note is being typed that was never saved.
   async function signOut() {
+    if (busy) return;
+    setProblem(null);
+    const drafts = await draftCount().catch(() => 0);
+    if (drafts === 0) return void doSignOut(false);
+    Alert.alert(
+      'Sign out',
+      drafts === 1
+        ? 'You have a note you have not saved. Delete it and sign out?'
+        : `You have ${drafts} notes you have not saved. Delete them and sign out?`,
+      [
+        { text: 'Go back', style: 'cancel' },
+        { text: 'Delete and sign out', style: 'destructive', onPress: () => void doSignOut(true) },
+      ],
+    );
+  }
+
+  // discardDrafts: the user chose "Delete and sign out".
+  async function doSignOut(discardDrafts: boolean) {
     if (busy) return;
     setBusy(true);
     setProblem(null);
@@ -104,7 +135,7 @@ export function SignOut({ identity }: { identity: Identity | null }) {
     try {
       // Stops new records, lets any save in progress finish, then counts what
       // exists only on this phone, so nothing can slip in between.
-      if ((await prepareSignOut()) > 0) {
+      if ((await prepareSignOut({ discardDrafts })) > 0) {
         attempted = false;
         setProblem('You cannot sign out yet. Something is still only on this phone.');
         return;

@@ -22,7 +22,8 @@ import {
 import { Linking, Platform } from 'react-native';
 
 import { LOCATION_WAIT_MS } from './constants.ts';
-import { betterFix, type Fix, isGoodEnough, isUsableFix } from './visit-rules.ts';
+import { type FixWithMock, type SearchEnd, timeoutCause } from './location-reason.ts';
+import { betterFix, isGoodEnough, isUsableFix } from './visit-rules.ts';
 
 // --- May we use the location? -----------------------------------------------------
 
@@ -83,30 +84,41 @@ export async function helpTurnOnLocation(): Promise<LocationAccess> {
 
 // --- Finding the location ------------------------------------------------------------
 
-function toFix(position: Position): Fix {
+function toFix(position: Position): FixWithMock {
   return {
     latitude: position.coordinates.latitude,
     longitude: position.coordinates.longitude,
     accuracy: position.horizontalAccuracy,
     takenAt: position.timestamp,
+    // The phone says the position came from a mock location app (Task 18c).
+    mocked: typeof position.mocked === 'boolean' ? position.mocked : null,
   };
 }
 
+// What a search found, and how it ended (Task 18c). fix is null when no
+// usable location arrived; ended then says why, for the extras sent with the
+// check-in (location-reason.ts).
+export type SearchResult = { fix: FixWithMock | null; ended: SearchEnd };
+
 // The best location for something that happened at `since` (milliseconds):
 // looks until 20 seconds after it, and stops early at 20 metres or better.
-// null: no permission, location switched off, or nothing usable in time.
+// No location: no permission, location switched off, or nothing usable in
+// time.
 //
 // Never uses a location that arrives after the limit, even if the phone
 // slept in between: a later place must never be put on an earlier tap.
-export function findLocation(since: number): Promise<Fix | null> {
+export function findLocation(since: number): Promise<SearchResult> {
   const until = since + LOCATION_WAIT_MS;
 
   return new Promise((resolve) => {
-    let best: Fix | null = null;
+    let best: FixWithMock | null = null;
     let watcher: PositionWatchHandle | null = null;
     let finished = false;
+    // An error from the package, kept only to say why nothing came.
+    let failed = false;
 
-    function finish() {
+    // ended: how the search stopped when it found nothing usable.
+    function finish(ended: SearchEnd) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
@@ -115,34 +127,55 @@ export function findLocation(since: number): Promise<Fix | null> {
       } catch {
         // Already stopped.
       }
-      resolve(best);
+      resolve(best ? { fix: best, ended: 'found' } : { fix: null, ended });
+    }
+
+    // At the time limit: did Android say it cannot deliver positions at all?
+    function onTimeLimit() {
+      if (failed) return finish('error');
+      let canDeliver: boolean | undefined;
+      try {
+        canDeliver = watcher?.status().canDeliverUpdates;
+      } catch {
+        canDeliver = undefined;
+      }
+      finish(timeoutCause(canDeliver));
     }
 
     function onPosition(position: Position) {
       if (finished) return;
-      if (Date.now() > until) return finish();
+      if (Date.now() > until) return onTimeLimit();
       const fix = toFix(position);
       if (!isUsableFix(fix, since)) return;
-      best = betterFix(best, fix);
-      if (isGoodEnough(best)) finish();
+      best = betterFix(best, fix) as FixWithMock;
+      if (isGoodEnough(best)) finish('found');
+    }
+
+    // Never the end: a location may still arrive in time.
+    function onError() {
+      failed = true;
     }
 
     const left = Math.min(Math.max(until - Date.now(), 0), LOCATION_WAIT_MS);
-    const timer = setTimeout(finish, left);
+    const timer = setTimeout(onTimeLimit, left);
 
     async function start() {
       const { granted } = await Location.getForegroundPermissions();
       if (finished) return;
-      if (!granted || !Location.hasLocationServicesEnabled()) return finish();
-      // FITNESS: the most exact setting meant for someone on foot. An error
-      // from the phone is not the end: a location may still arrive in time.
-      const started = Location.watchPosition({ profile: LocationProfile.FITNESS, onPosition });
+      if (!granted) return finish('permission_denied');
+      if (!Location.hasLocationServicesEnabled()) return finish('location_off');
+      // FITNESS: the most exact setting meant for someone on foot.
+      const started = Location.watchPosition({
+        profile: LocationProfile.FITNESS,
+        onPosition,
+        onError,
+      });
       // A good location may already have arrived while it was starting.
       if (finished) started.dispose();
       else watcher = started;
     }
 
-    start().catch(finish);
+    start().catch(() => finish('error'));
   });
 }
 

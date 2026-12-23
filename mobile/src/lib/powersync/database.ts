@@ -12,15 +12,20 @@
 // synced notes and keeps the rejected ones.
 // Check-ins and check-outs follow exactly the same rules (Task 17). One still
 // waiting for its location counts as waiting too.
+// So do task answers and visit notes (Task 18c). A note's draft is not a
+// record: it never blocks anything, but the user's own sign-out asks before
+// it is deleted (the owner's decision, 2026-12-22).
 //
-// The save gate (after review, 2026-12-12): saveNote() and saveTap() are the
-// only ways to add a record. Before the upload queue is counted for sign-out
+// The save gate (after review, 2026-12-12): saveNote(), saveTap(),
+// saveAnswer() and saveVisitNote() are the only ways to add a record. Before the upload queue is counted for sign-out
 // or clearing, the gate is closed and any save in progress is allowed to
 // finish, so nothing can be saved between the count and the sign-out or the
 // clear.
 
 import { PowerSyncDatabase, SyncStreamConnectionMethod } from '@powersync/react-native';
 
+import { getInstallId } from '@/lib/install-id';
+import { eventExtras, extrasMetadata } from '@/lib/visits/location-reason';
 import type { EventKind, Fix } from '@/lib/visits/visit-rules';
 
 import { SupabaseConnector } from './connector';
@@ -166,7 +171,14 @@ export async function saveTap(input: {
 // ids: the taps of one tap ("Check in now" saves two), finished in one step,
 // so they get the same location or none is finished yet (CodeRabbit,
 // 2026-12-21).
-export async function finishTap(ids: readonly string[], fix: Fix | null): Promise<void> {
+// extras: the three extra facts, packed (location-reason.ts). They go into the
+// row's _metadata, which PowerSync carries with the upload; the connector
+// sends them. Never a column, never shown. null: sent empty.
+export async function finishTap(
+  ids: readonly string[],
+  fix: Fix | null,
+  extras: string | null,
+): Promise<void> {
   try {
     await db.writeTransaction(async (tx) => {
       for (const id of ids) {
@@ -178,8 +190,8 @@ export async function finishTap(ids: readonly string[], fix: Fix | null): Promis
         await tx.execute(
           `INSERT INTO visit_events
              (id, agency_id, visit_id, membership_id, kind, occurred_at,
-              latitude, longitude, accuracy_m, location_unavailable)
-           SELECT id, agency_id, visit_id, membership_id, kind, occurred_at, ?, ?, ?, ?
+              latitude, longitude, accuracy_m, location_unavailable, _metadata)
+           SELECT id, agency_id, visit_id, membership_id, kind, occurred_at, ?, ?, ?, ?, ?
              FROM pending_events WHERE id = ?`,
           [
             // As exact as the server keeps them.
@@ -187,6 +199,7 @@ export async function finishTap(ids: readonly string[], fix: Fix | null): Promis
             fix ? fix.longitude.toFixed(6) : null,
             fix && fix.accuracy !== null ? fix.accuracy.toFixed(2) : null,
             fix ? 0 : 1,
+            extras,
             id,
           ],
         );
@@ -198,18 +211,149 @@ export async function finishTap(ids: readonly string[], fix: Fix | null): Promis
   }
 }
 
+// The install id (lib/install-id.ts), made with SQLite's uuid() the first
+// time. null when it cannot be read: the event is then sent without it.
+export function installId(): Promise<string | null> {
+  return getInstallId(async () => (await db.get<{ id: string }>('SELECT uuid() AS id')).id);
+}
+
 // Finishes the taps of an earlier run of the app, without a location: where
 // the phone is now says nothing about where it was then. Taps still waiting
-// for their location in this run are left alone.
+// for their location in this run are left alone. Their extras say the app was
+// closed during the wait (reason 'other').
 export async function finishLeftoverTaps(): Promise<void> {
   const taps = await db.getAll<{ id: string }>('SELECT id FROM pending_events');
-  for (const { id } of taps) {
-    if (!waitingTaps.has(id)) await finishTap([id], null);
+  const left = taps.filter(({ id }) => !waitingTaps.has(id));
+  if (left.length === 0) return;
+  const extras = extrasMetadata(await installId(), eventExtras(null, 'app_closed'));
+  for (const { id } of left) {
+    if (!waitingTaps.has(id)) await finishTap([id], null, extras);
   }
 }
 
 async function pendingTapCount(): Promise<number> {
   const row = await db.get<{ n: number }>('SELECT count(*) AS n FROM pending_events');
+  return row.n;
+}
+
+// --- Task answers and visit notes (Task 18c) --------------------------------
+//
+// Each is saved once and never changed; a change is a new record that
+// corrects the old one (`corrects`). PowerSync queues them for upload in the
+// order they were saved, check-ins included, so an original always goes
+// before its correction. See mobile/docs/tasks-and-notes.md.
+
+// Saves one answer and returns its id. reason: only for 'not_done'.
+export async function saveAnswer(input: {
+  agencyId: string;
+  membershipId: string;
+  visitId: string;
+  visitTaskId: string;
+  outcome: 'done' | 'not_done';
+  reason: string | null;
+  corrects: string | null;
+  answeredAt: number;
+}): Promise<string> {
+  return saveThroughGate(() =>
+    db.writeTransaction(async (tx) => {
+      const { id } = await tx.get<{ id: string }>('SELECT uuid() AS id');
+      await tx.execute(
+        `INSERT INTO visit_task_results
+           (id, agency_id, visit_id, visit_task_id, membership_id, outcome, reason, corrects,
+            occurred_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          input.agencyId,
+          input.visitId,
+          input.visitTaskId,
+          input.membershipId,
+          input.outcome,
+          input.outcome === 'not_done' ? input.reason : null,
+          input.corrects,
+          new Date(input.answeredAt).toISOString(),
+        ],
+      );
+      return id;
+    }),
+  );
+}
+
+// Saves one note and returns its id. The visit's draft is deleted in the same
+// step: the draft and the note never both exist, and neither is ever lost.
+// body: already checked and trimmed (note-rules.ts).
+export async function saveVisitNote(input: {
+  userId: string;
+  agencyId: string;
+  membershipId: string;
+  visitId: string;
+  body: string;
+  corrects: string | null;
+  writtenAt: number;
+}): Promise<string> {
+  return saveThroughGate(() =>
+    db.writeTransaction(async (tx) => {
+      const { id } = await tx.get<{ id: string }>('SELECT uuid() AS id');
+      await tx.execute(
+        `INSERT INTO visit_notes
+           (id, agency_id, visit_id, membership_id, body, corrects, occurred_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          input.agencyId,
+          input.visitId,
+          input.membershipId,
+          input.body,
+          input.corrects,
+          new Date(input.writtenAt).toISOString(),
+        ],
+      );
+      await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
+        input.userId,
+        input.visitId,
+      ]);
+      return id;
+    }),
+  );
+}
+
+// --- Drafts of notes (Task 18c, G1 condition C3) -----------------------------
+// What is being typed, saved as it is typed. One per user and visit.
+
+// Replaces the user's draft for this visit. Empty words remove it. Skipped
+// while signing out: the sign-out has already asked about drafts.
+export async function saveDraft(input: {
+  userId: string;
+  visitId: string;
+  corrects: string | null;
+  body: string;
+}): Promise<void> {
+  if (gateClosed) return;
+  await db.writeTransaction(async (tx) => {
+    await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
+      input.userId,
+      input.visitId,
+    ]);
+    if (input.body === '') return;
+    await tx.execute(
+      `INSERT INTO note_drafts (id, user_id, visit_id, corrects, body, updated_at)
+       VALUES (uuid(), ?, ?, ?, ?, ?)`,
+      [input.userId, input.visitId, input.corrects, input.body, new Date().toISOString()],
+    );
+  });
+}
+
+// "Delete this unsaved note?" answered yes.
+export async function deleteDraft(input: { userId: string; visitId: string }): Promise<void> {
+  await db.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
+    input.userId,
+    input.visitId,
+  ]);
+}
+
+// How many drafts are on this phone, any user's.
+export async function draftCount(): Promise<number> {
+  const row = await db.get<{ n: number }>('SELECT count(*) AS n FROM note_drafts');
   return row.n;
 }
 
@@ -309,6 +453,25 @@ export async function unfiledEventIds(): Promise<{ queued: Set<string>; rejected
   return splitIds(rows);
 }
 
+// The same for task answers or visit notes (Task 18c).
+const RECORD_TABLES = {
+  visit_task_results: 'held_task_results',
+  visit_notes: 'held_visit_notes',
+} as const;
+
+export async function unfiledRecordIds(
+  kind: keyof typeof RECORD_TABLES,
+): Promise<{ queued: Set<string>; rejected: Set<string> }> {
+  const rows = await db.getAll<{ id: string | null; rejected: number }>(
+    `SELECT json_extract(data, '$.id') AS id, 0 AS rejected
+       FROM ps_crud WHERE json_extract(data, '$.type') = ?
+     UNION ALL
+     SELECT id, 1 AS rejected FROM ${RECORD_TABLES[kind]}`,
+    [kind],
+  );
+  return splitIds(rows);
+}
+
 function splitIds(rows: { id: string | null; rejected: number }[]): {
   queued: Set<string>;
   rejected: Set<string>;
@@ -351,7 +514,9 @@ export async function sendWaitingRecords(): Promise<void> {
 async function notSentCount(): Promise<number> {
   const row = await db.get<{ n: number }>(
     `SELECT (SELECT count(*) FROM held_notes WHERE state = 'not_sent')
-          + (SELECT count(*) FROM held_events WHERE state = 'not_sent') AS n`,
+          + (SELECT count(*) FROM held_events WHERE state = 'not_sent')
+          + (SELECT count(*) FROM held_task_results WHERE state = 'not_sent')
+          + (SELECT count(*) FROM held_visit_notes WHERE state = 'not_sent') AS n`,
   );
   return row.n;
 }
@@ -373,19 +538,34 @@ export async function removeAcceptedCopies(): Promise<void> {
   await db.execute(
     'DELETE FROM held_events WHERE id IN (SELECT id FROM visit_events WHERE received_at IS NOT NULL)',
   );
+  await db.execute(
+    `DELETE FROM held_task_results
+      WHERE id IN (SELECT id FROM visit_task_results WHERE received_at IS NOT NULL)`,
+  );
+  await db.execute(
+    `DELETE FROM held_visit_notes
+      WHERE id IN (SELECT id FROM visit_notes WHERE received_at IS NOT NULL)`,
+  );
 }
 
 // --- Sign-out and clearing ----------------------------------------------------
 
-// Call before signing out. Returns how many records exist only on this phone.
-// If any do, the gate opens again (sign-out must not go ahead); if none, it
-// stays closed until the next startSync().
-export async function prepareSignOut(): Promise<number> {
+// Call before signing out. Returns how many things stop it: records that exist
+// only on this phone, and (unless discardDrafts) drafts of notes. If any do,
+// the gate opens again (sign-out must not go ahead); if none, it stays closed
+// until the next startSync().
+// discardDrafts: the user chose "Delete and sign out" (Task 18c). The drafts
+// are then removed with everything else when the phone is cleared.
+export async function prepareSignOut(
+  options: { discardDrafts?: boolean } = {},
+): Promise<number> {
   await closeGate();
   const waiting = await onlyOnPhoneCount();
-  if (waiting > 0) gateClosed = false;
+  const drafts = options.discardDrafts ? 0 : await draftCount();
+  const blocking = waiting + drafts;
+  if (blocking > 0) gateClosed = false;
   else signOutChosen = true;
-  return waiting;
+  return blocking;
 }
 
 // Did the user tap Sign out (true), or did the app sign them out (false)?
@@ -404,9 +584,10 @@ export class RecordsWaitingError extends Error {
 // The gate stays closed either way: this only runs when nobody is signed in,
 // and startSync() reopens it.
 //
-// keepHeld: true keeps every rejected record, 'not_sent' ones included, so the
-// same user still sees them after signing in again; the synced data is
-// cleared. Returns true when some were kept. The "last seen near" times are
+// keepHeld: true keeps every rejected record, 'not_sent' ones included, and
+// every draft of a note, so the same user still sees them after signing in
+// again; the synced data is cleared. Returns true when some were kept (then
+// a different user's sign-in clears them first: identity.ts). The "last seen near" times are
 // cleared every time.
 //
 // Refuses, and clears nothing, when a record would be lost: while any waits in
@@ -421,7 +602,9 @@ export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promi
   // clearLocal: false leaves the tables that are only on this phone alone.
   await db.disconnectAndClear({ clearLocal: !keepHeld });
   const row = await db.get<{ n: number }>(
-    'SELECT (SELECT count(*) FROM held_notes) + (SELECT count(*) FROM held_events) AS n',
+    `SELECT (SELECT count(*) FROM held_notes) + (SELECT count(*) FROM held_events)
+          + (SELECT count(*) FROM held_task_results) + (SELECT count(*) FROM held_visit_notes)
+          + (SELECT count(*) FROM note_drafts) AS n`,
   );
   return row.n > 0;
 }

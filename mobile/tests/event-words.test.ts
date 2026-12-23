@@ -3,7 +3,12 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
-import { EVENT_STATUS_WORDS, eventStatus, rejectedWords } from '../src/lib/visits/event-words.ts';
+import {
+  EVENT_STATUS_WORDS,
+  eventStatus,
+  rejectedRecordWords,
+  rejectedWords,
+} from '../src/lib/visits/event-words.ts';
 
 const RECEIVED = '2027-01-20 09:00:03Z';
 
@@ -64,5 +69,47 @@ describe('why an event was rejected', () => {
     const general = rejectedWords('check_in', 'invalid_record');
     assert.equal(rejectedWords('check_in', 'added_later'), general);
     assert.equal(rejectedWords('check_in', null), general);
+  });
+});
+
+describe('why an answer or a note was rejected (Task 18c)', () => {
+  const GENERAL = 'Something in this record was not right. Your manager will decide.';
+
+  test('the same words as for events', () => {
+    for (const what of ['answer', 'note'] as const) {
+      for (const reason of ['author_not_active', 'access_changed', 'agency_contained']) {
+        assert.equal(rejectedRecordWords(what, reason), rejectedWords('check_in', reason), reason);
+      }
+    }
+  });
+
+  test('not on your list: a note says its words are kept here', () => {
+    assert.equal(
+      rejectedRecordWords('answer', 'visit_not_assigned'),
+      'This visit is not on your list. Your manager will decide.',
+    );
+    assert.equal(
+      rejectedRecordWords('note', 'visit_not_assigned'),
+      'This visit is not on your list. Your manager will decide. ' +
+        'Your words are kept on this phone; please tell your manager what you wrote.',
+    );
+  });
+
+  test('not sent: still on this phone', () => {
+    assert.equal(
+      rejectedRecordWords('answer', 'not_sent'),
+      'This answer could not be sent. It is still on this phone. Please tell your manager.',
+    );
+    assert.equal(
+      rejectedRecordWords('note', 'not_sent'),
+      'This note could not be sent. It is still on this phone. Please tell your manager.',
+    );
+  });
+
+  test('the general words for anything else', () => {
+    for (const reason of ['invalid_record', 'something_new', null, 'already_recorded']) {
+      assert.equal(rejectedRecordWords('answer', reason), GENERAL, String(reason));
+      assert.equal(rejectedRecordWords('note', reason), GENERAL, String(reason));
+    }
   });
 });
