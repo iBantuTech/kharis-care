@@ -299,8 +299,11 @@ export async function saveAnswer(input: {
   );
 }
 
-// Saves one note and returns its id. The visit's draft is deleted in the same
+// Saves one note and returns its id. The box's draft is deleted in the same
 // step: the draft and the note never both exist, and neither is ever lost.
+// draftId: the draft row the box itself wrote or restored; a newer draft of
+// the same visit opened again is left alone; null deletes nothing
+// (CodeRabbit, 2026-12-24).
 // body: already checked and trimmed (note-rules.ts).
 export async function saveVisitNote(input: {
   userId: string;
@@ -310,6 +313,7 @@ export async function saveVisitNote(input: {
   body: string;
   corrects: string | null;
   writtenAt: number;
+  draftId: string | null;
 }): Promise<string> {
   return saveThroughGate(() =>
     db.writeTransaction(async (tx) => {
@@ -328,10 +332,12 @@ export async function saveVisitNote(input: {
           new Date(input.writtenAt).toISOString(),
         ],
       );
-      await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
-        input.userId,
-        input.visitId,
-      ]);
+      if (input.draftId !== null) {
+        await tx.execute('DELETE FROM note_drafts WHERE id = ? AND user_id = ?', [
+          input.draftId,
+          input.userId,
+        ]);
+      }
       return id;
     }),
   );
@@ -341,6 +347,8 @@ export async function saveVisitNote(input: {
 // What is being typed, saved as it is typed. One per user and visit.
 
 // Replaces the user's draft for this visit. Empty words remove it.
+// Returns the id of the row written, or null when none was (empty words, or
+// skipped). Each save writes a new id, so a box deletes only its own row.
 // Skipped only once the user chose "Delete and sign out": their drafts go
 // anyway. When the app signs someone out, the last save still lands (drafts
 // are kept hidden for that user), and closing the gate waits for a save
@@ -351,27 +359,37 @@ export async function saveDraft(input: {
   visitId: string;
   corrects: string | null;
   body: string;
-}): Promise<void> {
-  if (signOutChosen || draftsSealed) return;
-  await countSave(() => db.writeTransaction(async (tx) => {
-    await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
-      input.userId,
-      input.visitId,
-    ]);
-    if (input.body === '') return;
-    await tx.execute(
-      `INSERT INTO note_drafts (id, user_id, visit_id, corrects, body, updated_at)
-       VALUES (uuid(), ?, ?, ?, ?, ?)`,
-      [input.userId, input.visitId, input.corrects, input.body, new Date().toISOString()],
-    );
-  }));
+}): Promise<string | null> {
+  if (signOutChosen || draftsSealed) return null;
+  return countSave(() =>
+    db.writeTransaction(async (tx) => {
+      await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
+        input.userId,
+        input.visitId,
+      ]);
+      if (input.body === '') return null;
+      const { id } = await tx.get<{ id: string }>('SELECT uuid() AS id');
+      await tx.execute(
+        `INSERT INTO note_drafts (id, user_id, visit_id, corrects, body, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, input.userId, input.visitId, input.corrects, input.body, new Date().toISOString()],
+      );
+      return id;
+    }),
+  );
 }
 
-// "Delete this unsaved note?" answered yes.
-export async function deleteDraft(input: { userId: string; visitId: string }): Promise<void> {
-  await db.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
+// "Delete this unsaved note?" answered yes. Deletes only the draft row the
+// box itself wrote or restored (draftId), never a newer one written by the
+// same visit opened again; null deletes nothing (CodeRabbit, 2026-12-24).
+export async function deleteDraft(input: {
+  userId: string;
+  draftId: string | null;
+}): Promise<void> {
+  if (input.draftId === null) return;
+  await db.execute('DELETE FROM note_drafts WHERE id = ? AND user_id = ?', [
+    input.draftId,
     input.userId,
-    input.visitId,
   ]);
 }
 

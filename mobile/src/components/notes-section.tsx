@@ -11,6 +11,8 @@
 // - Saving the note deletes the draft in the same step (database.ts), after
 //   any draft save still waiting is finished, so a draft never comes back
 //   after its note was saved.
+// - Save and Delete remove only the draft row this box wrote or restored, so a
+//   newer draft from the same visit opened again is never removed.
 // - Once Save or Delete has started, no new draft save can start (from typing,
 //   the box losing focus or the app going to the background) until it is done
 //   or has failed, so saved or deleted words never come back as a draft.
@@ -88,6 +90,9 @@ export function NotesSection(props: {
   // True while Save or Delete runs: no new draft save may start then
   // (CodeRabbit, 2026-12-24).
   const closing = useRef(false);
+  // The draft row this box wrote or restored (null: none of its own), so
+  // Save and Delete never remove a newer draft (CodeRabbit, 2026-12-24).
+  const myDraftId = useRef<string | null>(null);
   // True while the box is on screen: after the screen closes, nothing here may
   // start a new draft save (CodeRabbit, 2026-12-24).
   const mounted = useRef(false);
@@ -106,6 +111,10 @@ export function NotesSection(props: {
     if (!open) return;
     draftWrites.current = draftWrites.current
       .then(() => saveDraft({ userId, visitId, corrects: open.corrects, body: open.text }))
+      .then((id) => {
+        // null: blank words removed the row, or saving is closed for sign-out.
+        myDraftId.current = id;
+      })
       .catch(() => {
         // Only a help. The words are still in the box.
       });
@@ -135,6 +144,7 @@ export function NotesSection(props: {
     if (!loaded || restored.current) return;
     restored.current = true;
     if (draft?.body && !editorRef.current) {
+      myDraftId.current = draft.id;
       setEditor({ corrects: draft.corrects, text: draft.body });
     }
   }, [loaded, draft, setEditor]);
@@ -148,6 +158,7 @@ export function NotesSection(props: {
     if (!loaded || openRequest === lastRequest.current) return;
     lastRequest.current = openRequest;
     if (!editorRef.current) {
+      myDraftId.current = null;
       setProblem(null);
       setFull(false);
       setEditor({ corrects: null, text: '' });
@@ -168,6 +179,7 @@ export function NotesSection(props: {
   // Never before the draft is read: an empty box would replace it.
   function open(corrects: string | null, text: string) {
     if (!loaded) return;
+    myDraftId.current = null;
     setProblem(null);
     setFull(false);
     setEditor({ corrects, text });
@@ -186,7 +198,8 @@ export function NotesSection(props: {
     try {
       await draftWrites.current;
       try {
-        await deleteDraft({ userId, visitId });
+        // After the box's own draft saves (above), so this is its newest row.
+        await deleteDraft({ userId, draftId: myDraftId.current });
       } catch {
         // The screen was closed meanwhile: write nothing, so a newer draft is
         // never overwritten. The phone keeps the draft it had.
@@ -197,6 +210,7 @@ export function NotesSection(props: {
         scheduleDraft();
         return;
       }
+      myDraftId.current = null;
       setProblem(null);
       setEditor(null);
     } finally {
@@ -237,7 +251,10 @@ export function NotesSection(props: {
         body,
         corrects: current.corrects,
         writtenAt: Date.now(),
+        // After the box's own draft saves (above), so this is its newest row.
+        draftId: myDraftId.current,
       });
+      myDraftId.current = null;
       setEditor(null);
       setFull(false);
       onSaved();
