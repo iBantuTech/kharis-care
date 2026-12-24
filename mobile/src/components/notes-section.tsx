@@ -11,6 +11,9 @@
 // - Saving the note deletes the draft in the same step (database.ts), after
 //   any draft save still waiting is finished, so a draft never comes back
 //   after its note was saved.
+// - Once Save or Delete has started, no new draft save can start (from typing,
+//   the box losing focus or the app going to the background) until it is done
+//   or has failed, so saved or deleted words never come back as a draft.
 // - A note cannot be withdrawn, only corrected by a new note.
 //
 // Nothing here is logged: never the words or the draft.
@@ -68,6 +71,7 @@ export function NotesSection(props: {
   const [full, setFull] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // The box as the timers and listeners see it (state would be stale there).
   const editorRef = useRef<Editor | null>(null);
@@ -81,10 +85,14 @@ export function NotesSection(props: {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Draft saves run one after another; a note is saved only after the last.
   const draftWrites = useRef<Promise<void>>(Promise.resolve());
+  // True while Save or Delete runs: no new draft save may start then
+  // (CodeRabbit, 2026-12-24).
+  const closing = useRef(false);
 
   const writeDraftNow = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
+    if (closing.current) return;
     const open = editorRef.current;
     if (!open) return;
     draftWrites.current = draftWrites.current
@@ -157,17 +165,24 @@ export function NotesSection(props: {
   async function close(hasWords: boolean) {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
-    await draftWrites.current;
+    closing.current = true;
+    setDeleting(true);
     try {
-      await deleteDraft({ userId, visitId });
-    } catch {
-      if (hasWords) {
-        setProblem(NOT_DELETED);
-        return;
+      await draftWrites.current;
+      try {
+        await deleteDraft({ userId, visitId });
+      } catch {
+        if (hasWords) {
+          setProblem(NOT_DELETED);
+          return;
+        }
       }
+      setProblem(null);
+      setEditor(null);
+    } finally {
+      closing.current = false;
+      setDeleting(false);
     }
-    setProblem(null);
-    setEditor(null);
   }
 
   function cancel() {
@@ -190,6 +205,7 @@ export function NotesSection(props: {
       // the note fails, the newest words are kept (CodeRabbit, 2026-12-23).
       // All draft saves finish first, so none can follow the note.
       if (timer.current) writeDraftNow();
+      closing.current = true;
       await draftWrites.current;
       await saveVisitNote({
         userId,
@@ -206,6 +222,7 @@ export function NotesSection(props: {
     } catch (e) {
       setProblem(e instanceof SavingClosedError ? e.message : NOT_SAVED);
     } finally {
+      closing.current = false;
       setSaving(false);
     }
   }
@@ -233,7 +250,7 @@ export function NotesSection(props: {
             value={editor.text}
             onChangeText={type}
             onBlur={writeDraftNow}
-            editable={!saving}
+            editable={!saving && !deleting}
             style={[
               styles.input,
               { color: colors.text, borderColor: colors.border, backgroundColor: colors.background },
@@ -249,9 +266,9 @@ export function NotesSection(props: {
           <Button
             label={editor.corrects ? 'Save correction' : 'Save note'}
             onPress={save}
-            disabled={saving || body === null || unchanged}
+            disabled={saving || deleting || body === null || unchanged}
           />
-          <Button kind="secondary" label="Cancel" onPress={cancel} disabled={saving} />
+          <Button kind="secondary" label="Cancel" onPress={cancel} disabled={saving || deleting} />
         </View>
       ) : (
         <Button kind="secondary" label="Add a note" onPress={() => open(null, '')} />
