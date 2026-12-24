@@ -88,6 +88,15 @@ export function NotesSection(props: {
   // True while Save or Delete runs: no new draft save may start then
   // (CodeRabbit, 2026-12-24).
   const closing = useRef(false);
+  // True while the box is on screen: after the screen closes, nothing here may
+  // start a new draft save (CodeRabbit, 2026-12-24).
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const writeDraftNow = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -163,6 +172,8 @@ export function NotesSection(props: {
   // phone may still hold older words that would come back next time
   // (CodeRabbit, 2026-12-23 and 2026-12-24).
   async function close() {
+    // Save or Delete already running (a fast second tap): do nothing.
+    if (closing.current) return;
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     closing.current = true;
@@ -172,6 +183,9 @@ export function NotesSection(props: {
       try {
         await deleteDraft({ userId, visitId });
       } catch {
+        // The screen was closed meanwhile: write nothing, so a newer draft is
+        // never overwritten. The phone keeps the draft it had.
+        if (!mounted.current) return;
         setProblem(NOT_DELETED);
         // The box stays open and is saved again as a draft (a blank box clears
         // the older words). The timer fires after the box is unlocked.
@@ -198,15 +212,17 @@ export function NotesSection(props: {
   async function save() {
     const current = editorRef.current;
     const body = current ? noteBody(current.text) : null;
-    if (!current || !body || saving) return;
+    // closing, not saving: a state value changes only at the next refresh, so
+    // a fast second tap would pass it and save the note twice.
+    if (!current || !body || saving || closing.current) return;
+    // Any draft save still waiting is written now, not dropped: if saving
+    // the note fails, the newest words are kept (CodeRabbit, 2026-12-23).
+    // All draft saves finish first, so none can follow the note.
+    if (timer.current) writeDraftNow();
+    closing.current = true;
     setSaving(true);
     setProblem(null);
     try {
-      // Any draft save still waiting is written now, not dropped: if saving
-      // the note fails, the newest words are kept (CodeRabbit, 2026-12-23).
-      // All draft saves finish first, so none can follow the note.
-      if (timer.current) writeDraftNow();
-      closing.current = true;
       await draftWrites.current;
       await saveVisitNote({
         userId,
