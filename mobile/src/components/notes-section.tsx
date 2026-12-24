@@ -174,6 +174,9 @@ export function NotesSection(props: {
       } catch {
         if (hasWords) {
           setProblem(NOT_DELETED);
+          // The box stays open: its newest words are saved again as a draft.
+          // The timer fires after the box is unlocked (CodeRabbit, 2026-12-24).
+          scheduleDraft();
           return;
         }
       }
