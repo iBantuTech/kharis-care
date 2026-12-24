@@ -159,10 +159,10 @@ export function NotesSection(props: {
     setEditor({ corrects, text });
   }
 
-  // hasWords: the box held words, so the box closes only once its draft is
-  // really gone; otherwise it would come back (CodeRabbit, 2026-12-23). A
-  // blank draft is never restored, so a blank box closes either way.
-  async function close(hasWords: boolean) {
+  // The box closes only once its draft is really gone, blank box or not: the
+  // phone may still hold older words that would come back next time
+  // (CodeRabbit, 2026-12-23 and 2026-12-24).
+  async function close() {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     closing.current = true;
@@ -172,13 +172,11 @@ export function NotesSection(props: {
       try {
         await deleteDraft({ userId, visitId });
       } catch {
-        if (hasWords) {
-          setProblem(NOT_DELETED);
-          // The box stays open: its newest words are saved again as a draft.
-          // The timer fires after the box is unlocked (CodeRabbit, 2026-12-24).
-          scheduleDraft();
-          return;
-        }
+        setProblem(NOT_DELETED);
+        // The box stays open and is saved again as a draft (a blank box clears
+        // the older words). The timer fires after the box is unlocked.
+        scheduleDraft();
+        return;
       }
       setProblem(null);
       setEditor(null);
@@ -190,10 +188,10 @@ export function NotesSection(props: {
 
   function cancel() {
     if (!editor) return;
-    if (editor.text.trim() === '') return void close(false);
+    if (editor.text.trim() === '') return void close();
     Alert.alert('Your note', 'Delete this unsaved note?', [
       { text: 'Keep writing', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => void close(true) },
+      { text: 'Delete', style: 'destructive', onPress: () => void close() },
     ]);
   }
 
