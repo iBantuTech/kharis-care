@@ -53,6 +53,16 @@ let signOutChosen = false;
 // the phone knows (CodeRabbit, 2026-12-24).
 let draftsSealed = false;
 
+// Draft writes the note box has queued but that may not have reached
+// saveDraft yet. The clearing waits for them before it seals, so the
+// carer's last words land and are counted (CodeRabbit, 2026-12-24).
+const pendingDraftWrites = new Set<Promise<void>>();
+
+export function trackDraftWrite(write: Promise<void>): void {
+  pendingDraftWrites.add(write);
+  void write.finally(() => pendingDraftWrites.delete(write)).catch(() => {});
+}
+
 function waitForSavesInProgress(): Promise<void> {
   if (savesInProgress === 0) return Promise.resolve();
   return new Promise((resolve) => onSavesSettled.push(resolve));
@@ -616,6 +626,8 @@ export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promi
   if (wouldBeLost > 0) throw new RecordsWaitingError(wouldBeLost);
   // clearLocal: false leaves the tables that are only on this phone alone.
   await db.disconnectAndClear({ clearLocal: !keepHeld });
+  // Draft writes the note box queued before this point land first.
+  await Promise.allSettled([...pendingDraftWrites]);
   // No draft may land after the count below: seal, then let a draft save
   // already under way finish, so it is counted.
   draftsSealed = true;

@@ -24,6 +24,7 @@ import {
   saveDraft,
   saveVisitNote,
   SavingClosedError,
+  trackDraftWrite,
 } from '@/lib/powersync/database';
 import { DRAFT_SAVE_DELAY_MS } from '@/lib/visits/constants';
 import { EVENT_STATUS_WORDS, type EventStatus, rejectedRecordWords } from '@/lib/visits/event-words';
@@ -91,6 +92,8 @@ export function NotesSection(props: {
       .catch(() => {
         // Only a help. The words are still in the box.
       });
+    // So a sign-out that starts now waits for these words (database.ts).
+    trackDraftWrite(draftWrites.current);
   }, [userId, visitId]);
 
   const scheduleDraft = useCallback(() => {
