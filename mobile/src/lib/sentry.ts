@@ -2,8 +2,9 @@
 //
 // This file is the whole answer to "what does the phone send to Sentry?".
 // Other files only call initSentry(), setSentryIdentity(),
-// clearSentryIdentity(), setSentryScreen(), reportRejectedNote() and
-// reportRejectedVisitEvent().
+// clearSentryIdentity(), setSentryScreen(), reportRejectedNote(),
+// reportRejectedVisitEvent(), reportRejectedTaskAnswer() and
+// reportRejectedVisitNote().
 //
 // The rule: IDS ONLY. A Sentry event may carry the Supabase user id, the
 // agency id, the app version, the device model and OS, the screen's route
@@ -96,16 +97,21 @@ export function clearSentryIdentity(): void {
   Sentry.setTag('agency_id', undefined);
 }
 
-// A note (Task 13b) or a check-in or check-out (Task 17) was rejected in a way
-// that needs a look from us: 'invalid_record' points at a bug in the app,
-// 'not_sent' means the only copy is on one phone. A fixed text and the reason
+// A note (Task 13b), a check-in or check-out (Task 17), or a task answer or
+// visit note (Task 18c) was rejected in a way that needs a look from us:
+// 'invalid_record' points at a bug in the app, 'not_sent' means the only copy
+// is on one phone. A fixed text and the reason
 // code: never the record's content, its id or a location. The author's ids
 // come with the call, because a deactivated user's records are sent before
 // setSentryIdentity() has run.
 type RejectedReason = 'invalid_record' | 'not_sent';
 type Author = { userId: string; agencyId?: string };
 
-function reportRejected(what: 'note' | 'visit event', reason: RejectedReason, author: Author): void {
+function reportRejected(
+  what: 'note' | 'visit event' | 'task answer' | 'visit note',
+  reason: RejectedReason,
+  author: Author,
+): void {
   try {
     // Each kind and reason is its own Sentry issue, so one cannot hide the
     // other's email.
@@ -126,6 +132,16 @@ export function reportRejectedNote(reason: RejectedReason, author: Author): void
 
 export function reportRejectedVisitEvent(reason: RejectedReason, author: Author): void {
   reportRejected('visit event', reason, author);
+}
+
+// Task 18c. Ids and the reason code only: never the label, the answer, the
+// note's words or the visit.
+export function reportRejectedTaskAnswer(reason: RejectedReason, author: Author): void {
+  reportRejected('task answer', reason, author);
+}
+
+export function reportRejectedVisitNote(reason: RejectedReason, author: Author): void {
+  reportRejected('visit note', reason, author);
 }
 
 let lastScreen: string | null = null;

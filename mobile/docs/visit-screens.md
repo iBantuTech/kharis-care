@@ -4,6 +4,8 @@ Status: built in December 2026. The phone checklist is in section 11, with its r
 
 The server side is in [backend/docs/visits.md](../../backend/docs/visits.md). What happens to a record the server refuses is in [held-notes.md](held-notes.md); check-ins and check-outs follow the same rules.
 
+**Since Task 18c** the visit screen also has the visit's **Tasks** and the carer's **notes** ("Your notes"), and every check-in and check-out sends three extra facts. Those are described in [tasks-and-notes.md](tasks-and-notes.md); this document keeps the check-in side.
+
 Fake data only, in tests and in this document.
 
 ## 1. The rules
@@ -22,7 +24,7 @@ It shows the visits from 2 days back to 7 days ahead, in this order:
 2. **Today's visits.** A visit that runs over midnight counts as today on both days.
 3. **Upcoming visits (n)**: folded away behind "Show upcoming visits", so nobody opens the wrong day by mistake (the owner's idea, 19 Dec 2026).
 4. **The last 2 days**, shown plainly, so a missing or rejected check-in is not hidden.
-5. **Other records**: check-ins and check-outs that are not filed yet and whose visit is not in the list. Without this, a carer could be unable to sign out and not see why.
+5. **Other records**: check-ins and check-outs, and since Task 18c task answers and notes, that are not filed yet and whose visit is not in the list ("Records for visits that are not in this list."). Without this, a carer could be unable to sign out and not see why. An answer or note shows only "Task answer" or "Note", its time and its word, never the label or words.
 
 | State word | When |
 |---|---|
@@ -34,11 +36,13 @@ It shows the visits from 2 days back to 7 days ahead, in this order:
 
 A waiting or rejected check-in counts too, so a carer is not asked to check in twice.
 
+Beside the state word a row shows **Rejected**, or else **Waiting to upload**, when any of the visit's check-ins, answers or notes is (answers and notes since Task 18c).
+
 Other texts: "Loading your visits" until the first sync has finished, "No visits today", "No visits in the next 7 days", "Client details not on this phone yet".
 
 ## 3. The visit screen
 
-It shows the day and times, the state, what was recorded, the buttons, the client's details, **Open in Maps** and the sync status.
+It shows, in this order: the day and times, the state, what was recorded, the buttons, **Tasks** and **Your notes** (since Task 18c, see [tasks-and-notes.md](tasks-and-notes.md)), the client's details under the heading **Client**, **Open in Maps** and the sync status. The screen moves up with the keyboard, as the sign-in screen does, so the note box is never hidden.
 
 | The carer does | What happens |
 |---|---|
@@ -77,6 +81,8 @@ A check-in made by mistake cannot be undone, and its visit can no longer be canc
 5. **If step 3 fails** (a phone database error), it is tried again up to 3 times, 2 seconds apart. If all fail, the tap is still safe and the next start finishes it.
 
 "Check in now" saves its two taps in one step and finishes them in one step, so both have the same time and the same location. If a check-in arrived a moment before (the combined save is then refused), the check-out is saved on its own.
+
+**The three extras (Task 18c).** In step 3 the event also gets its extras as PowerSync upload metadata: the install id, why there is no location, and whether the location was faked. An event finished at the next start (step 4) gets the reason `other`. They are never a column on the phone and never shown; see [tasks-and-notes.md](tasks-and-notes.md), section 7.
 
 There is always exactly one event, with the same id, however often it is sent. No usable location in time gives "location unavailable". A location without an accuracy is not used (iPhones mark a bad one with a negative accuracy). Neither is a remembered one from more than 10 seconds before the tap.
 
@@ -127,16 +133,20 @@ In `mobile/src/`. The rules that need no phone are in their own files, and each 
 | `lib/visits/record-event.ts` | What happens at a tap |
 | `lib/visits/location.ts` | The only file that uses the location package |
 
+The files of Task 18c (tasks, notes, drafts, the extras) are listed in [tasks-and-notes.md](tasks-and-notes.md), section 9.
+
 ### The tables on the phone
 
 | Table | Synced? | What it holds |
 |---|---|---|
 | `visits` (7 columns) | Yes, read only | The plan, cancelled visits included |
-| `visit_events` (12 columns) | Yes, both ways | The carer's own check-ins and check-outs |
+| `visit_events` (12 columns) | Yes, both ways | The carer's own check-ins and check-outs. Since Task 18c the table carries upload metadata (the three extras); still 12 columns |
 | `carer_client_details` (11 columns) | Yes, read only | The clients of those visits |
 | `pending_events` | This phone only | Taps whose location is still being looked for |
 | `held_events` | This phone only | Copies of rejected ones, with the reason |
 | `last_seen_near` | This phone only | When the phone was near a client |
+
+The tables of Task 18c (`visit_tasks`, `visit_task_results`, `visit_notes`, `held_task_results`, `held_visit_notes`, `note_drafts`) are in [tasks-and-notes.md](tasks-and-notes.md), section 8.
 
 **Signing out** is blocked while anything exists only on this phone: in the queue, still looking for a location, or rejected and not sent.
 
@@ -144,7 +154,9 @@ In `mobile/src/`. The rules that need no phone are in their own files, and each 
 
 `expo-location` ~58.0.24, through its newer half, `expo-location/next`, which is a **beta**.
 
-**Google services.** The older half always uses Google's location service on Android, so it would fail on a phone without it. The newer half tries Google first and falls back to Android's own location. This was read in the package's source. On a phone it is proven only when the checklist items V14 and V17 pass.
+**Google services.** The older half always uses Google's location service on Android, so it would fail on a phone without it. The newer half tries Google first and falls back to Android's own location. This was read in the package's source. On a phone it is proven only when the checklist items V14 and V17 pass (V17 passed on 23 Dec 2026 on the Huawei).
+
+**How a search ended (Task 18c).** The search also reports why it found nothing (permission refused, location off, timed out, no provider, an error), and keeps the position's "mocked" flag, for the extras. The package's error callback is used now, but only remembered: it never stops the search, because a position may still arrive in time.
 
 **Permissions.** Only the two "while using the app" permissions. `app.json` blocks the background one, and the S9 build was checked: it is not there.
 
@@ -189,6 +201,8 @@ The line looks again when the app is opened, and on Android also when the panel 
 ## 11. The phone checklist
 
 This section is complete: every instruction and every SQL block for the test is here, in the order you need it. Plan about one hour.
+
+**It continues at V20 in [tasks-and-notes.md](tasks-and-notes.md), section 11** (Task 18c). V17 and V18 below were run as V37 and V38 there, and passed on 23 Dec 2026.
 
 A first run on 19 Dec 2026 passed V1 to V6 and V15. The owner then reset the test data and ran the whole list again on 20 Dec, with a screen recording. The results table is for that run. What it did not prove is repeated in part 6.
 
@@ -575,8 +589,8 @@ select h.reason_code, h.status, h.payload->>'kind' as kind,
 | V14 | Without Google | PASS. Found the position without Google |
 | V15 | "Check out now?" | PASS (19 Dec, and again on 20 Dec, after the repeat, with one visit that had already ended) |
 | V16 | The production-bundle check ([packages.md](packages.md), section 4), with Metro stopped | PASS (20 Dec): every developer-only text gives 0 files; the carer's texts are found |
-| V17 | A check-in on the Huawei | WAITING, after Tue 22 Dec |
-| V18 | The list and a check-in as Carer A | WAITING, after Tue 22 Dec |
+| V17 | A check-in on the Huawei | PASS (as V37 in tasks-and-notes.md): HUAWEI nova 9 without Google services, release build; the check-in got its position from Android's own location (mock, 0, 0), Saved |
+| V18 | The list and a check-in as Carer A | PASS (as V37 and V38): Carer A saw the list, checked in, answered a task and saved a note on the Huawei |
 | V19 | Check out again | PASS (20 Dec) |
 
 ### Start again from zero

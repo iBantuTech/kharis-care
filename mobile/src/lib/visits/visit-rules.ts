@@ -15,6 +15,7 @@ import {
   MAX_FIX_AGE_MS,
   NEAR_CLIENT_M,
 } from './constants.ts';
+import { daysFromToday } from './format.ts';
 
 export type EventKind = 'check_in' | 'check_out';
 
@@ -85,6 +86,31 @@ export function offersLateCheckIn(
   if (visit.cancelled_at || kinds.size > 0) return false;
   const start = readTime(visit.planned_start);
   return start !== null && now > start;
+}
+
+// --- "You have not checked in. Check in now?" (Task 18c) ---------------------
+
+// Asked after the carer's first task answer or note on a visit, once the
+// answer or note is already saved (the owner's decision, 2026-12-22). Never
+// blocks: "Not now" goes on, and the screen does not ask again for that visit
+// while the app stays open.
+export const CHECK_IN_FIRST_QUESTION = 'You have not checked in. Check in now?';
+export const CHECK_IN_FIRST_YES = 'Check in now';
+export const CHECK_IN_FIRST_NO = 'Not now';
+
+// Only for a visit planned for today (a visit over midnight counts on both
+// days), not cancelled, with no check-in and no check-out on this phone. On
+// another day "now" would be the wrong time for the check-in.
+export function asksToCheckInFirst(
+  visit: VisitPlan,
+  kinds: ReadonlySet<EventKind>,
+  now: number,
+): boolean {
+  if (visit.cancelled_at || kinds.size > 0) return false;
+  const start = readTime(visit.planned_start);
+  if (start === null) return false;
+  const end = readTime(visit.planned_end) ?? start;
+  return daysFromToday(start, now) <= 0 && daysFromToday(end, now) >= 0;
 }
 
 // --- The list ------------------------------------------------------------------

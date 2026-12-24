@@ -68,7 +68,7 @@ All of these are in Sentry's web dashboard. The free plan allows them all.
 **Organisation → Settings → Security & Privacy:**
 
 - Require Data Scrubber: **on**. Require Using Default Scrubbers: **on**. Prevent Storing of IP Addresses: **on**.
-- Global Sensitive Fields: `authorization`, `apikey`, `access_token`, `refresh_token`, `password`, `note`, `text`, `body`, `full_name`, `email`, `phone`.
+- Global Sensitive Fields: `authorization`, `apikey`, `access_token`, `refresh_token`, `password`, `note`, `text`, `body`, `full_name`, `email`, `phone`, `label`, `draft` (the last two for Task 18c: a task's label and a note's draft; **to add by the owner**).
 - Advanced Data Scrubbing rules (dataset "Errors, Transactions, Attachments"):
 
 | # | Method | What | Where | Why |
@@ -86,6 +86,7 @@ All of these are in Sentry's web dashboard. The free plan allows them all.
 | 11 | Replace with `[url-with-fragment]` | `(?i)\bhttps?://[^\s"'#]*#[^\s"']*` | `$string` | web addresses with a `#fragment` (added after the third review; the whole address is replaced) |
 | 12 | Remove | Anything | `$user.geo.**` | see below |
 | 13 | Replace with `[token]` | `[A-Za-z0-9_]{32,}` | `$error.value \|\| $message` | long key-like values (added after the third review); never touches uuids, because their parts are at most 12 characters |
+| 14 | Replace with `[filtered]` | `(?i)\b(p_body\|p_note\|p_label)\s*[=:].*` | `$string` | a note's words or a task's label after a door argument (Task 18c; **to add by the owner**). Quoted keys such as `"body"` are covered by the Global Sensitive Fields |
 
 Rules 8 to 10, 11 and 13 were added after code review (14 Dec 2026): native crashes skip the phone's masks, so the dashboard repeats them. Rule 12 was added during testing. Sentry's servers look up a **city** from the connection address when an event arrives and keep it in `user.geo` even with IP storage off. Next to a user id, a carer's city is location data. With rule 12 the city, region and country arrive empty (checked in the event JSON).
 
@@ -97,7 +98,7 @@ In an event's `_meta`, `organization:N` is Sentry's internal number for a rule, 
 - Digests: minimum **and** maximum delivery interval **1 minute** (the defaults, 5 and 30 minutes, could hold a crash email back by up to half an hour).
 - Spike Protection: **on** for both projects (protects the monthly quota if something floods errors).
 
-An email only comes for a **new** issue or a regression. Pressing the same test button twice adds an event to the same issue and sends no second email; that is the anti-flood protection working. To get an email for an issue again, resolve it in Sentry first. **This matters for "Rejected note" issues:** resolve them once handled, because while one is open, the same reason from another carer sends no email.
+An email only comes for a **new** issue or a regression. Pressing the same test button twice adds an event to the same issue and sends no second email; that is the anti-flood protection working. To get an email for an issue again, resolve it in Sentry first. **This matters for "Rejected note" issues,** and since Task 18c also "Rejected task answer" and "Rejected visit note" (each with the reason code only): resolve them once handled, because while one is open, the same reason from another carer sends no email.
 
 ## 4. Plan and quota
 
@@ -153,4 +154,5 @@ The DSN is not a password: it can only **send** reports, it cannot read anything
 - **Package updates waiting** (for a planner task): `@sentry/react-native` is at the Expo pin ~8.28.1 (8.39.0 exists), and Expo reports other patch updates. Re-check with `npx expo install --check` first.
 - **Masks are copied** in [web/lib/sentry-scrub.ts](../../web/lib/sentry-scrub.ts). A change to one must be made in the other, and in the dashboard rules (section 3). **Open:** the five visit masks of Task 17 (section 2, mask 6) are only on the phone so far. The web app and the dashboard do not have them, and a native crash passes only the dashboard rules.
 - **While the fallback screen shows, nothing listens for sign-in changes.** A sign-out in that window is picked up only after **Try again**, and reports in that window still carry the ids of the person on that phone. Accepted: fixing it needs a listener outside React. Such a sign-out also delays the local clean-up (stop sync, clear local data and the cached identity): **Try again**, or the next app start, finds no session and takes the normal sign-out path. As at any sign-out, sync stops, but if notes are still waiting to upload, the clean-up stops there: the notes and the cached identity stay on the phone (the owner's decision of 12 Dec 2026), and only the same user can sign in again. No access risk: the notes screens are hidden, and PowerSync gets no credentials without a session.
+- **Words on their own cannot be masked** (Task 18c). A note's words or a task's label with no key in front cannot be recognised by any rule, on the phone or in the dashboard. What keeps them out is that the app never puts them in an error, a tag or a log. The phone's mask for `body`, `note`, `label`, `draft` and the door arguments (section 2) is not copied to the web app yet: the web shows no notes or tasks so far. Copy it with the first web screen that does.
 - **The long-key mask is copied only in part** (rule 13). It covers the error text and the message, not every field: Sentry's own long ids (event and trace ids, native build ids) are deliberately not scanned, so native crash handling keeps working. A key with a hyphen in it splits into shorter pieces and still escapes the dashboard rule.

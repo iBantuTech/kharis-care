@@ -318,7 +318,16 @@ Then deploy the previous `sync-rules.yaml` (without `my_visit_tasks` and `my_vis
 
 ### Answers recorded
 
-Not run yet.
+**Run 1: 22 December 2026 (UTC), hosted `kharis-care-dev` (migrations 1 to 38), streams version 7 (Tasks 18 and 18b deployed together). Result: PASS.** Run together with the proof in [visit-notes.md](visit-notes.md).
+
+- Hosted setup: the dry run listed exactly migrations 30 to 38; the push was clean. One grant for `visit_tasks`, `visit_task_results` and `visit_notes`; the check showed `false`, `false` for `client_tasks`, `clients`, `held_records` and `visit_event_extras`, and `true`, `true` for the three new tables. Step 4 (a phone note reaching Saved) is the first step of the phone checklist in `mobile/docs/tasks-and-notes.md`.
+- Before the check: Test Client A1 got two usual tasks ("Help with a shower", "Make breakfast"); Carer A and Carer 2 A got one visit each, two days ahead; Agency B got a new Test Client B2 with one usual task ("Offer a drink") and a visit for Carer B. Older visits (made before tasks existed) have no tasks.
+- First check: Carer A exactly the 2 tasks of their own visit, 8 columns, no `source_task_id`, `created_by` or `withdrawn_by`; the only views were `carer_client_details`, `sync_probe`, `visit_events`, `visit_tasks` and `visits`. Carer 2 A exactly the 2 tasks of their own visit. Carer B exactly 1 task, Agency B only. No answers yet for anyone.
+- Live, without reconnecting, as Carer A: two new visits brought their 4 tasks (tasks 2 to 6, visits 5 to 7) (1); a task added to one visit arrived (2); withdrawn, it stayed with `withdrawn_at` (3); Carer A's own answer arrived with `late_entry` 0 (4); Carer 2 A's answer never arrived, the ops count unchanged (5); Carer A's answer on Carer 2 A's visit was held as `visit_not_assigned` and did not arrive (6); cancelling the answered visit was refused with "This visit has already started" (7).
+- Carer 2 A: their own answer only; deactivated while connected, the copy went to 0 buckets and 0 ops (8). Repeated once, because the first deactivation ran while the Sync Test was still connected as Carer A (Carer A's copy was not affected). Carer 2 A was reactivated afterwards.
+- Development tokens ON for the run and OFF afterwards.
+- Tool note: PowerSync leaves out empty values, so the Sync Test view of an answer showed 9 of its 11 columns (`reason` and `corrects` were empty). The rules send all 11.
+- Left on hosted (fake): Test Client A1's two usual tasks; 4 new Agency A visits (1 cancelled) and 1 withdrawn visit task; 2 answers and 1 held answer. Test Client B2 with its task and visit were erased on 23 Dec 2026 ("Start again from zero" before the Task 18c phone run). Agency B now holds Test Client B3 with six usual tasks, seven visits, and the answers, notes, events and 2 held records of that run (see mobile/docs/tasks-and-notes.md, section 11). Agency A also holds Test Client A3 (added 23 Dec 2026 for V37 and V38 of the Task 18c run) with three usual tasks, two visits, one check-in (mock position 0, 0), one answer and one note.
 
 ## Known gaps
 

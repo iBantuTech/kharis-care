@@ -102,3 +102,70 @@ describe('a whole report', () => {
     assert.equal(cleanBreadcrumb({ category: 'console', message: 'anything' }), null);
   });
 });
+
+describe('notes, task labels and drafts (Task 18c)', () => {
+  const VISIT = '22222222-3333-4444-8555-666666666666';
+  const WORDS = ['She said', 'then slept', 'Help with a shower', 'Fake draft words', 'Fake%20words'];
+
+  test('quoted JSON keeps the ids and loses the words', () => {
+    const masked = maskText(
+      `{"p_body":"She said \\"no\\" then\\nslept","p_visit_id":"${VISIT}"}`,
+    );
+    assert.equal(masked, `{"p_body":[filtered],"p_visit_id":"${VISIT}"}`);
+    for (const key of ['note', 'label', 'draft', 'body']) {
+      assert.equal(maskText(`{"${key}":"Fake words, here"}`), `{"${key}":[filtered]}`, key);
+    }
+  });
+
+  test('single quotes', () => {
+    assert.equal(maskText("'label': 'Help with a shower'"), "'label': [filtered]");
+  });
+
+  test('a door argument without quotes: to the end of the line', () => {
+    assert.equal(
+      maskText('p_note: fake words to the end\nnext line kept'),
+      'p_note: [filtered]\nnext line kept',
+    );
+    assert.equal(maskText('p_label=Help with a shower'), 'p_label=[filtered]');
+  });
+
+  test('link style', () => {
+    assert.equal(maskText('body=Fake%20words&x=1'), 'body=[filtered]&x=1');
+  });
+
+  test('our own issue titles stay readable', () => {
+    for (const title of [
+      'Rejected visit note: not_sent',
+      'Rejected task answer: invalid_record',
+      'Rejected note: invalid_record',
+    ]) {
+      assert.equal(maskText(title), title);
+    }
+  });
+
+  test('a whole report carries none of the words', () => {
+    const sent = cleanEvent({
+      type: undefined,
+      event_id: 'def',
+      message: `upload failed {"p_body":"She said no then slept","p_visit_id":"${VISIT}"}`,
+      exception: { values: [{ type: 'Error', value: "'label': 'Help with a shower'" }] },
+      user: { id: USER },
+      tags: { agency_id: AGENCY, screen: '/visit/[id]', note: 'Fake draft words' },
+      extra: { draft: 'Fake draft words', body: 'She said no then slept' },
+      breadcrumbs: [
+        { category: 'ui.input', message: 'Fake draft words' },
+        { category: 'touch', message: 'Help with a shower' },
+        {
+          category: 'navigation',
+          message: '/visit/[id]',
+          data: { to: '/visit/[id]', action: 'body=Fake%20words' },
+        },
+      ],
+    });
+    const text = JSON.stringify(sent);
+    for (const words of WORDS) assert.ok(!text.includes(words), `found: ${words}`);
+    assert.ok(text.includes(VISIT));
+    assert.deepEqual(sent.tags, { agency_id: AGENCY, screen: '/visit/[id]' });
+    assert.equal(sent.breadcrumbs?.length, 1);
+  });
+});

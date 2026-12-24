@@ -6,10 +6,11 @@
 // network, and no missing location ever stops the carer.
 
 import { getCachedIdentity, type Identity } from '@/lib/identity';
-import { finishTap, saveLastSeenNear, saveTap } from '@/lib/powersync/database';
+import { finishTap, installId, saveLastSeenNear, saveTap } from '@/lib/powersync/database';
 
 import { LOCATION_CHECK_EVERY_MS } from './constants.ts';
-import { findLocation } from './location.ts';
+import { eventExtras, extrasMetadata } from './location-reason.ts';
+import { findLocation, type SearchResult } from './location.ts';
 import { type EventKind, type Fix, isNear, type Point } from './visit-rules.ts';
 
 // --- Check in and Check out ------------------------------------------------------
@@ -52,18 +53,33 @@ const FINISH_TRIES = 3;
 const FINISH_RETRY_MS = 2_000;
 
 async function addLocation(ids: string[], tappedAt: number): Promise<Fix | null> {
-  const fix = await findLocation(tappedAt);
-  await finishWithRetries(ids, fix);
-  return fix;
+  const found = await findLocation(tappedAt);
+  await finishWithRetries(ids, found.fix, await packExtras(found));
+  return found.fix;
+}
+
+// The three extras of the event (Task 18c): the install id, why there is no
+// location, and whether the location was faked. Never in the way: anything
+// going wrong here sends them empty.
+async function packExtras(found: SearchResult): Promise<string | null> {
+  try {
+    return extrasMetadata(await installId(), eventExtras(found.fix, found.ended));
+  } catch {
+    return null;
+  }
 }
 
 // Tries again in this run, so a tap does not stay "Finding your location…"
 // until the app is next started (CodeRabbit, 2026-12-20). If every try fails
 // the tap is still safe: the next start finishes it without a location.
-async function finishWithRetries(ids: string[], fix: Fix | null): Promise<void> {
+async function finishWithRetries(
+  ids: string[],
+  fix: Fix | null,
+  extras: string | null,
+): Promise<void> {
   for (let attempt = 1; attempt <= FINISH_TRIES; attempt++) {
     try {
-      await finishTap(ids, fix);
+      await finishTap(ids, fix, extras);
       return;
     } catch {
       if (attempt < FINISH_TRIES) {
@@ -107,5 +123,5 @@ export async function lookWhereWeAre(purpose: keyof typeof lastLook): Promise<Fi
   // A negative difference: the phone's clock was set back. Look again.
   if (last !== null && now >= last && now - last < LOCATION_CHECK_EVERY_MS) return null;
   lastLook[purpose] = now;
-  return findLocation(now);
+  return (await findLocation(now)).fix;
 }

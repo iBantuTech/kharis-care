@@ -1,12 +1,18 @@
-// What the server's answer to one uploaded record means: a note (Task 13b) or
-// a check-in or check-out (Task 17).
+// What the server's answer to one uploaded record means: a probe note (Task
+// 13b), a check-in or check-out (Task 17), a task answer or a visit note
+// (Task 18c).
 //
-// The ONE place that knows the answers of the two upload doors,
-// public.submit_probe_note and public.submit_visit_event (see
-// backend/docs/held-records.md). Both give the same four outcomes and the
-// same errors. The errors all share the code P0001 and differ only by
-// message, so the exact messages are listed here. When the server gets its
-// own error codes, only this file changes.
+// The ONE place that knows the answers of the four upload doors,
+// public.submit_probe_note, submit_visit_event, submit_task_result and
+// submit_visit_note (see backend/docs/held-records.md, care-tasks.md and
+// visit-notes.md). All four give the same four outcomes and the same errors.
+// The errors all share the code P0001 and differ only by message, so the
+// exact messages are listed here. When the server gets its own error codes,
+// only this file changes.
+//
+// The server's "text removed" mark (a held answer or note whose visit it did
+// not know) is inside its held copy, never in its answer, so this file cannot
+// see it: see rejectedRecordWords() in lib/visits/event-words.ts.
 //
 // Pure: no database, no network, no logging. Never put a record's content or
 // a server message in a result: the connector logs what is returned here.
@@ -17,8 +23,9 @@ export type HeldReason =
   | 'access_changed'
   | 'agency_contained'
   | 'invalid_record'
-  // Visit events only:
+  // Visit events, task answers and visit notes:
   | 'visit_not_assigned'
+  // Visit events only:
   | 'already_recorded';
 
 export type UploadResult =

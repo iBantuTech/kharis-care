@@ -5,7 +5,9 @@
 // Order: what the carer is checked in to now, today's visits, the upcoming
 // ones, then the earlier days. The upcoming ones are folded away until the
 // carer taps Show, so nobody opens the wrong day by mistake (the owner's
-// idea, 2026-12-19). Nothing on this screen is logged.
+// idea, 2026-12-19). Since Task 18c a visit's word also counts its task
+// answers and notes, and "Other records" lists unsent answers and notes too.
+// Nothing on this screen is logged.
 
 import { router } from 'expo-router';
 import { useState } from 'react';
@@ -16,8 +18,9 @@ import { EventLine, StateWord } from '@/components/event-line';
 import { LocationLine } from '@/components/location-line';
 import { SignOut, SyncStatus } from '@/components/sync-panel';
 import { Button, layout, Row, ScreenHeader, StatusWord, useColors } from '@/components/ui';
-import { EVENT_STATUS_WORDS } from '@/lib/visits/event-words';
-import { dayName, daysFromToday, timeRange } from '@/lib/visits/format';
+import { EVENT_STATUS_WORDS, type EventStatus, rejectedRecordWords } from '@/lib/visits/event-words';
+import { clockTime, dayName, daysFromToday, shortDay, timeRange } from '@/lib/visits/format';
+import { type OtherRecord, useRecordProblems } from '@/lib/visits/use-visit-records';
 import {
   useForgetOldMarks,
   useIdentity,
@@ -80,12 +83,16 @@ export default function TodayScreen() {
   const identity = useIdentity();
   const now = useNow();
   const data = useVisitData(identity, now);
+  const problems = useRecordProblems(identity);
   useForgetOldMarks(data);
 
   const [showUpcoming, setShowUpcoming] = useState(false);
   const listed = data.visits.filter((visit) => visit.inWindow);
   const nothingAhead = !listed.some((visit) => dayOf(visit, now) >= 0);
   const nothingToday = !listed.some((visit) => dayOf(visit, now) === 0);
+  const listedIds = new Set(listed.map((visit) => visit.id));
+  const otherRecords = problems.unsaved.filter((record) => !listedIds.has(record.visitId ?? ''));
+  const anyOther = data.otherEvents.length > 0 || otherRecords.length > 0;
 
   return (
     <SafeAreaView style={[layout.screen, { backgroundColor: colors.background }]}>
@@ -125,22 +132,26 @@ export default function TodayScreen() {
         renderItem={({ item, section }) => (
           <VisitRow
             visit={item}
+            recordProblem={problems.byVisit.get(item.id) ?? null}
             // Not under a day heading, so the row says the day itself.
             day={section.key === 'open' ? dayName(item.start ?? now, now) : null}
           />
         )}
         ListFooterComponent={
           <View style={styles.group}>
-            {data.otherEvents.length > 0 ? (
+            {anyOther ? (
               <>
                 <Text accessibilityRole="header" style={[layout.section, { color: colors.text }]}>
                   Other records
                 </Text>
                 <Text style={[layout.small, { color: colors.muted }]}>
-                  Check-ins and check-outs for visits that are not in this list.
+                  Records for visits that are not in this list.
                 </Text>
                 {data.otherEvents.map((event) => (
                   <EventLine key={event.id} event={event} showDay />
+                ))}
+                {otherRecords.map((record) => (
+                  <OtherRecordLine key={record.id} record={record} />
                 ))}
               </>
             ) : null}
@@ -156,11 +167,26 @@ export default function TodayScreen() {
   );
 }
 
-function VisitRow({ visit, day }: { visit: Visit; day: string | null }) {
+function VisitRow({
+  visit,
+  day,
+  recordProblem,
+}: {
+  visit: Visit;
+  day: string | null;
+  // The worst word among the visit's answers and notes (Task 18c).
+  recordProblem: 'rejected' | 'waiting' | null;
+}) {
   const colors = useColors();
+  const eventProblem =
+    visit.events.find((event) => event.status === 'rejected')?.status ??
+    visit.events.find((event) => event.status === 'waiting')?.status ??
+    null;
+  // Rejected before waiting, whichever kind of record it is.
   const problem =
-    visit.events.find((event) => event.status === 'rejected') ??
-    visit.events.find((event) => event.status === 'waiting');
+    eventProblem === 'rejected' || recordProblem === 'rejected'
+      ? 'rejected'
+      : (eventProblem ?? recordProblem);
   const time = timeRange(visit.start, visit.end);
   return (
     <Row
@@ -177,12 +203,42 @@ function VisitRow({ visit, day }: { visit: Visit; day: string | null }) {
         <StateWord state={visit.state} />
         {problem ? (
           <StatusWord
-            text={EVENT_STATUS_WORDS[problem.status]}
-            tone={problem.status === 'rejected' ? 'bad' : 'waiting'}
+            text={EVENT_STATUS_WORDS[problem]}
+            tone={problem === 'rejected' ? 'bad' : 'waiting'}
           />
         ) : null}
       </View>
     </Row>
+  );
+}
+
+const RECORD_TONES: Record<EventStatus, 'waiting' | 'plain' | 'good' | 'bad'> = {
+  waiting: 'waiting',
+  uploaded: 'plain',
+  saved: 'good',
+  rejected: 'bad',
+};
+
+// An unsent task answer or note whose visit is not in the list (Task 18c).
+// Never the label, the answer or the words: only what it is and when.
+function OtherRecordLine({ record }: { record: OtherRecord }) {
+  const colors = useColors();
+  const when =
+    record.occurredAt === null
+      ? '--:--'
+      : `${shortDay(record.occurredAt)}, ${clockTime(record.occurredAt)}`;
+  return (
+    <View style={[layout.box, { borderColor: colors.border }]}>
+      <Text style={[layout.big, { color: colors.text }]}>
+        {record.what === 'answer' ? 'Task answer' : 'Note'} {when}
+      </Text>
+      <StatusWord text={EVENT_STATUS_WORDS[record.status]} tone={RECORD_TONES[record.status]} />
+      {record.status === 'rejected' ? (
+        <Text style={[layout.small, { color: colors.text }]}>
+          {rejectedRecordWords(record.what, record.rejectedReason)}
+        </Text>
+      ) : null}
+    </View>
   );
 }
 

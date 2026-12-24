@@ -267,7 +267,13 @@ Then deploy the previous `sync-rules.yaml` (without `my_visit_notes`), and follo
 
 ### Answers recorded
 
-Not run yet.
+**Run 1: 22 December 2026 (UTC), hosted `kharis-care-dev` (migrations 1 to 38), streams version 7. Result: PASS.** Run together with the proof in [care-tasks.md](care-tasks.md), which records the hosted setup, the data added and the first check of tasks.
+
+- First check: no notes yet for Carer A, Carer 2 A or Carer B; no `visit_event_extras`, `clients` or `held_records` table. The phone copy of `visit_events` had exactly its 12 columns (seen with `pragma_table_info`), with no `device_id`, `location_reason` or `is_mock`.
+- Live, without reconnecting, as Carer A: their own note on their visit Y arrived with 9 columns, `late_entry` 0 and no `corrects` (1); a correction sent straight after it arrived with `corrects` = the first note's id, and the first note stayed (2); Carer 2 A's note on their own visit never arrived, the ops count unchanged (3); Carer A's note on Carer 2 A's visit was held as `visit_not_assigned` and did not arrive (4); a check-in sent with all 13 values (an install id and `is_mock` true) arrived with its 12 columns only, and on the server `visit_event_extras` held the install id, no reason (the event had a location) and `is_mock` true (5); visit Y, with only the two notes, could be cancelled: it arrived with `cancelled_at` and its notes stayed (6).
+- Carer 2 A: their own note only (not Carer A's notes, nor Carer A's held note on the same visit); deactivated while connected, the copy went to 0 buckets (7). Carer 2 A was reactivated afterwards.
+- Development tokens ON for the run and OFF afterwards (8).
+- Left on hosted (fake): 3 notes (one a correction), 1 held note, 1 check-in with its extras row.
 
 ## Known gaps
 

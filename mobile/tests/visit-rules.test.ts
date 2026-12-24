@@ -5,7 +5,11 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
+  asksToCheckInFirst,
   betterFix,
+  CHECK_IN_FIRST_NO,
+  CHECK_IN_FIRST_QUESTION,
+  CHECK_IN_FIRST_YES,
   distanceMetres,
   type EventKind,
   type Fix,
@@ -230,5 +234,49 @@ describe('"Check out now?": is it time to look?', () => {
 
   test('also for a visit cancelled after the check-in', () => {
     assert.equal(isCheckOutOverdue(cancelled, kinds('check_in'), at30 + 1), true);
+  });
+});
+
+describe('"You have not checked in. Check in now?" after the first answer or note (Task 18c)', () => {
+  test('the words', () => {
+    assert.equal(CHECK_IN_FIRST_QUESTION, 'You have not checked in. Check in now?');
+    assert.equal(CHECK_IN_FIRST_YES, 'Check in now');
+    assert.equal(CHECK_IN_FIRST_NO, 'Not now');
+  });
+
+  test("today's visit with nothing recorded: asked at any time of the day", () => {
+    for (const now of [BEFORE, DURING, AFTER, at('2027-01-20T23:30:00Z')]) {
+      assert.equal(asksToCheckInFirst(visit, kinds(), now), true, new Date(now).toISOString());
+    }
+  });
+
+  test('any check-in or check-out on the phone: not asked', () => {
+    assert.equal(asksToCheckInFirst(visit, kinds('check_in'), DURING), false);
+    assert.equal(asksToCheckInFirst(visit, kinds('check_out'), DURING), false);
+  });
+
+  test('a cancelled visit: not asked', () => {
+    assert.equal(asksToCheckInFirst(cancelled, kinds(), DURING), false);
+  });
+
+  test('another day: not asked', () => {
+    assert.equal(asksToCheckInFirst(visit, kinds(), at('2027-01-21T08:00:00Z')), false);
+    assert.equal(asksToCheckInFirst(visit, kinds(), at('2027-01-19T20:00:00Z')), false);
+  });
+
+  test('a visit over midnight: asked on both days, not the day after', () => {
+    const late = {
+      planned_start: '2027-01-20 22:00:00Z',
+      planned_end: '2027-01-21 01:00:00Z',
+      cancelled_at: null,
+    };
+    assert.equal(asksToCheckInFirst(late, kinds(), at('2027-01-20T12:00:00Z')), true);
+    assert.equal(asksToCheckInFirst(late, kinds(), at('2027-01-21T09:00:00Z')), true);
+    assert.equal(asksToCheckInFirst(late, kinds(), at('2027-01-22T09:00:00Z')), false);
+  });
+
+  test('an unreadable start: not asked, no crash', () => {
+    const broken = { planned_start: 'not a time', planned_end: null, cancelled_at: null };
+    assert.equal(asksToCheckInFirst(broken, kinds(), DURING), false);
   });
 });

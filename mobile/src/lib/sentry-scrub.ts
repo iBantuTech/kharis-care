@@ -34,6 +34,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MASKS: [RegExp, string | ((match: string, ...groups: string[]) => string)][] = [
   // URLs lose their query string and fragment (tokens often travel there).
   [/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, (url) => url.split(/[?#]/)[0]],
+  // Task 18c: a note's words, a task's label or a draft, if an error ever
+  // quotes the request (the app itself never puts them in an error). Only a
+  // quoted key, a door argument (p_body, p_note, p_label) or "key=": so our
+  // own titles such as "Rejected visit note: not_sent" stay readable. Words on
+  // their own cannot be recognised by any pattern. The same keys are a rule
+  // in Sentry's dashboard (mobile/docs/sentry.md), for native crashes.
+  [
+    /(["'])(p_body|p_note|p_label|body|note|label|draft)\1(\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&}]+)/gi,
+    (_m, quote: string, name: string, sep: string) => `${quote}${name}${quote}${sep}[filtered]`,
+  ],
+  [/\b(p_body|p_note|p_label)(\s*[=:]\s*)[^\n]*/gi, (_m, name: string, sep: string) => `${name}${sep}[filtered]`],
+  [/\b(body|note|label|draft)=[^\s&]+/gi, (_m, name: string) => `${name}=[filtered]`],
   // Postgres error text can quote a whole row, note text included.
   [/Failing row contains[\s\S]*/g, '[row]'],
   [/Key \([^)]*\)=\([\s\S]*/g, '[key]'],

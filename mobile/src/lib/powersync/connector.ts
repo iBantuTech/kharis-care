@@ -2,19 +2,23 @@
 // UPLOADING (Task 13b; the owner's rule, 2026-12-14): a record a carer made
 // is never dropped, and a refused record never looks uploaded.
 //
-// Two kinds of record, each with its own upload door on the server: notes
-// (submit_probe_note) and, since Task 17, check-ins and check-outs
-// (submit_visit_event). What an answer means is decided in upload-result.ts.
+// Four kinds of record, each with its own upload door on the server: probe
+// notes (submit_probe_note), check-ins and check-outs (submit_visit_event,
+// Task 17), task answers (submit_task_result) and visit notes
+// (submit_visit_note, both Task 18c). What an answer means is decided in
+// upload-result.ts. They are sent one at a time, in the order they were
+// saved, so an original always reaches the server before its correction.
 // Then, for each result:
 //
 // - done: the record is filed. Finished.
 // - retry: throw, so PowerSync keeps the queue and sends again after a wait.
-// - held, not_sent: save a copy in held_notes or held_events (this phone
-//   only) FIRST, then let the record leave the queue. If the app dies in
+// - held, not_sent: save a copy in held_notes, held_events, held_task_results
+//   or held_visit_notes (this phone only) FIRST, then let the record leave
+//   the queue. If the app dies in
 //   between, it is sent again and the copy is simply written again.
 //
-// Never log a token, a session, a server message, a note's text, a visit or
-// a location here: the result, the error code, the HTTP status and the error
+// Never log a token, a session, a server message, a note's text, a task's
+// label, a visit or a location here: the result, the error code, the HTTP status and the error
 // type only. See mobile/docs/held-notes.md and mobile/docs/visit-screens.md.
 // ===========================================================================
 
@@ -26,8 +30,14 @@ import {
   UpdateType,
 } from '@powersync/react-native';
 
-import { reportRejectedNote, reportRejectedVisitEvent } from '@/lib/sentry';
+import {
+  reportRejectedNote,
+  reportRejectedTaskAnswer,
+  reportRejectedVisitEvent,
+  reportRejectedVisitNote,
+} from '@/lib/sentry';
 import { supabase } from '@/lib/supabase';
+import { readExtras } from '@/lib/visits/location-reason';
 
 import { classifyUpload, type HeldReason } from './upload-result';
 
@@ -185,7 +195,78 @@ async function keepRejectedEvent(
   });
 }
 
-// --- The two kinds of record ----------------------------------------------
+// Saves the phone's own copy of a rejected task answer (Task 18c). Codes and
+// ids only: an answer holds no words.
+async function keepRejectedTaskResult(
+  database: CommonPowerSyncDatabase,
+  userId: string,
+  entry: CrudEntry,
+  state: 'held' | 'not_sent',
+  reason: HeldReason | 'not_sent',
+): Promise<void> {
+  const data = entry.opData ?? {};
+  await database.writeTransaction(async (tx) => {
+    await tx.execute('DELETE FROM held_task_results WHERE id = ?', [entry.id]);
+    await tx.execute(
+      `INSERT INTO held_task_results
+         (id, user_id, agency_id, membership_id, visit_id, visit_task_id, outcome, reason,
+          corrects, occurred_at, state, reason_code, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        entry.id,
+        userId,
+        data.agency_id ?? null,
+        data.membership_id ?? null,
+        data.visit_id ?? null,
+        data.visit_task_id ?? null,
+        data.outcome ?? null,
+        data.reason ?? null,
+        data.corrects ?? null,
+        data.occurred_at ?? null,
+        state,
+        reason,
+        new Date().toISOString(),
+      ],
+    );
+  });
+}
+
+// Saves the phone's own copy of a rejected visit note (Task 18c), with its
+// words: the carer must see what was rejected, and the server may hold it
+// without them.
+async function keepRejectedVisitNote(
+  database: CommonPowerSyncDatabase,
+  userId: string,
+  entry: CrudEntry,
+  state: 'held' | 'not_sent',
+  reason: HeldReason | 'not_sent',
+): Promise<void> {
+  const data = entry.opData ?? {};
+  await database.writeTransaction(async (tx) => {
+    await tx.execute('DELETE FROM held_visit_notes WHERE id = ?', [entry.id]);
+    await tx.execute(
+      `INSERT INTO held_visit_notes
+         (id, user_id, agency_id, membership_id, visit_id, body, corrects, occurred_at,
+          state, reason_code, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        entry.id,
+        userId,
+        data.agency_id ?? null,
+        data.membership_id ?? null,
+        data.visit_id ?? null,
+        data.body ?? null,
+        data.corrects ?? null,
+        data.occurred_at ?? null,
+        state,
+        reason,
+        new Date().toISOString(),
+      ],
+    );
+  });
+}
+
+// --- The four kinds of record ---------------------------------------------
 
 type RecordKind = {
   // Sends one record through its upload door.
@@ -214,8 +295,11 @@ const RECORD_KINDS: Record<string, RecordKind | undefined> = {
   visit_events: {
     // received_at and late_entry are not sent: the server sets them. The
     // numbers travel as text, exactly as saved; Postgres reads them.
-    send: (entry) =>
-      supabase.rpc('submit_visit_event', {
+    // The three extras (Task 18c) ride as metadata; missing or broken ones are
+    // sent empty and never stop the event.
+    send: (entry) => {
+      const extras = readExtras(entry.metadata);
+      return supabase.rpc('submit_visit_event', {
         p_id: entry.id,
         p_agency_id: entry.opData?.agency_id ?? null,
         p_membership_id: entry.opData?.membership_id ?? null,
@@ -227,9 +311,46 @@ const RECORD_KINDS: Record<string, RecordKind | undefined> = {
         p_accuracy_m: entry.opData?.accuracy_m ?? null,
         // Saved on the phone as 0 or 1.
         p_location_unavailable: Number(entry.opData?.location_unavailable) === 1,
-      }),
+        p_device_id: extras.device_id,
+        p_location_reason: extras.location_reason,
+        p_is_mock: extras.is_mock,
+      });
+    },
     keepRejected: keepRejectedEvent,
     report: reportRejectedVisitEvent,
+  },
+  visit_task_results: {
+    // backend/docs/care-tasks.md: the nine values. received_at and late_entry
+    // are set by the server.
+    send: (entry) =>
+      supabase.rpc('submit_task_result', {
+        p_id: entry.id,
+        p_agency_id: entry.opData?.agency_id ?? null,
+        p_membership_id: entry.opData?.membership_id ?? null,
+        p_visit_id: entry.opData?.visit_id ?? null,
+        p_visit_task_id: entry.opData?.visit_task_id ?? null,
+        p_outcome: entry.opData?.outcome ?? null,
+        p_reason: entry.opData?.reason ?? null,
+        p_corrects: entry.opData?.corrects ?? null,
+        p_occurred_at: entry.opData?.occurred_at ?? null,
+      }),
+    keepRejected: keepRejectedTaskResult,
+    report: reportRejectedTaskAnswer,
+  },
+  visit_notes: {
+    // backend/docs/visit-notes.md: the seven values.
+    send: (entry) =>
+      supabase.rpc('submit_visit_note', {
+        p_id: entry.id,
+        p_agency_id: entry.opData?.agency_id ?? null,
+        p_membership_id: entry.opData?.membership_id ?? null,
+        p_visit_id: entry.opData?.visit_id ?? null,
+        p_body: entry.opData?.body ?? null,
+        p_corrects: entry.opData?.corrects ?? null,
+        p_occurred_at: entry.opData?.occurred_at ?? null,
+      }),
+    keepRejected: keepRejectedVisitNote,
+    report: reportRejectedVisitNote,
   },
 };
 
@@ -244,7 +365,7 @@ async function uploadEntry(
 ): Promise<UploadOutcome> {
   const kind = RECORD_KINDS[entry.table];
   if (!kind || entry.op !== UpdateType.PUT) {
-    // Cannot happen: the app only ever adds records of these two kinds. Not a
+    // Cannot happen: the app only ever adds records of these four kinds. Not a
     // record, so there is nothing to keep; skipped so it cannot block the queue.
     console.warn(`${entry.table} upload: skipped an entry that is not a new record`);
     return 'rejected';
