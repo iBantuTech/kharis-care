@@ -140,16 +140,19 @@ export function NotesSection(props: {
   }, [loaded, draft, setEditor]);
 
   // "Add a note" from a task: a new note, unless a box is open already.
+  // A request made while loading waits until the records (the draft included)
+  // are read; the restore above runs first, so a saved draft wins over an
+  // empty box (CodeRabbit, 2026-12-24).
   const lastRequest = useRef(openRequest);
   useEffect(() => {
-    if (openRequest === lastRequest.current) return;
+    if (!loaded || openRequest === lastRequest.current) return;
     lastRequest.current = openRequest;
     if (!editorRef.current) {
       setProblem(null);
       setFull(false);
       setEditor({ corrects: null, text: '' });
     }
-  }, [openRequest, setEditor]);
+  }, [loaded, openRequest, setEditor]);
 
   // --- The box --------------------------------------------------------------------
 
@@ -162,7 +165,9 @@ export function NotesSection(props: {
     scheduleDraft();
   }
 
+  // Never before the draft is read: an empty box would replace it.
   function open(corrects: string | null, text: string) {
+    if (!loaded) return;
     setProblem(null);
     setFull(false);
     setEditor({ corrects, text });
@@ -288,7 +293,12 @@ export function NotesSection(props: {
           <Button kind="secondary" label="Cancel" onPress={cancel} disabled={saving || deleting} />
         </View>
       ) : (
-        <Button kind="secondary" label="Add a note" onPress={() => open(null, '')} />
+        <Button
+          kind="secondary"
+          label="Add a note"
+          onPress={() => open(null, '')}
+          disabled={!loaded}
+        />
       )}
 
       {notes.map((note) => (
@@ -312,7 +322,7 @@ export function NotesSection(props: {
             kind="secondary"
             label="Correct this note"
             onPress={() => open(note.id, note.body)}
-            disabled={editor !== null}
+            disabled={editor !== null || !loaded}
           />
         </View>
       ))}
