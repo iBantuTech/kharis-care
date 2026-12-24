@@ -48,6 +48,11 @@ let onSavesSettled: (() => void)[] = [];
 // "the user tapped Sign out" from "the app signed them out".
 let signOutChosen = false;
 
+// True from the moment a clearing counts what it keeps until the next
+// startSync(): a draft that landed after that count would belong to nobody
+// the phone knows (CodeRabbit, 2026-12-24).
+let draftsSealed = false;
+
 function waitForSavesInProgress(): Promise<void> {
   if (savesInProgress === 0) return Promise.resolve();
   return new Promise((resolve) => onSavesSettled.push(resolve));
@@ -329,14 +334,15 @@ export async function saveVisitNote(input: {
 // Skipped only once the user chose "Delete and sign out": their drafts go
 // anyway. When the app signs someone out, the last save still lands (drafts
 // are kept hidden for that user), and closing the gate waits for a save
-// already under way (CodeRabbit, 2026-12-24).
+// already under way (CodeRabbit, 2026-12-24). Skipped too once the clearing
+// has counted what it keeps (draftsSealed).
 export async function saveDraft(input: {
   userId: string;
   visitId: string;
   corrects: string | null;
   body: string;
 }): Promise<void> {
-  if (signOutChosen) return;
+  if (signOutChosen || draftsSealed) return;
   await countSave(() => db.writeTransaction(async (tx) => {
     await tx.execute('DELETE FROM note_drafts WHERE user_id = ? AND visit_id = ?', [
       input.userId,
@@ -412,6 +418,7 @@ async function closeGate(): Promise<void> {
 export async function startSync(): Promise<void> {
   gateClosed = false;
   signOutChosen = false;
+  draftsSealed = false;
   // Never in the way of syncing: tried again at the next start.
   await finishLeftoverTaps().catch(() => {});
   await db.connect(connector, { connectionMethod: SyncStreamConnectionMethod.WEB_SOCKET });
@@ -609,6 +616,10 @@ export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promi
   if (wouldBeLost > 0) throw new RecordsWaitingError(wouldBeLost);
   // clearLocal: false leaves the tables that are only on this phone alone.
   await db.disconnectAndClear({ clearLocal: !keepHeld });
+  // No draft may land after the count below: seal, then let a draft save
+  // already under way finish, so it is counted.
+  draftsSealed = true;
+  await waitForSavesInProgress();
   const row = await db.get<{ n: number }>(
     `SELECT (SELECT count(*) FROM held_notes) + (SELECT count(*) FROM held_events)
           + (SELECT count(*) FROM held_task_results) + (SELECT count(*) FROM held_visit_notes)

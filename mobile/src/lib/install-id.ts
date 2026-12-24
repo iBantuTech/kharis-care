@@ -11,7 +11,8 @@
 // (recorded for the iPhone test; see mobile/docs/tasks-and-notes.md).
 //
 // Never in the way of care: getInstallId() never throws. If storage fails it
-// returns null and the check-in is sent without it. Never logged.
+// returns null and the check-in is sent without it. It never waits more than
+// 3 seconds: storage that hangs also gives null. Never logged.
 
 import * as SecureStore from 'expo-secure-store';
 
@@ -33,7 +34,29 @@ export function getInstallId(newId: () => Promise<string>): Promise<string | nul
       inProgress = null;
     });
   }
-  return inProgress;
+  return withDeadline(inProgress, INSTALL_ID_WAIT_MS);
+}
+
+// The longest a check-in waits for the id. Storage that hangs must never keep
+// a check-in from uploading, or sync from starting (CodeRabbit, 2026-12-24).
+const INSTALL_ID_WAIT_MS = 3000;
+
+// The lookup's answer, or null once the time is up. The lookup itself keeps
+// running: if it finishes later, the id is remembered for the next check-in.
+function withDeadline(lookup: Promise<string | null>, ms: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    lookup.then(
+      (id) => {
+        clearTimeout(timer);
+        resolve(id);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
 }
 
 async function readOrCreate(newId: () => Promise<string>): Promise<string | null> {
