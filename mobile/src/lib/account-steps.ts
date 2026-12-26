@@ -8,7 +8,7 @@
 import type { StoredSession } from './session-rules.ts';
 
 // The longest a sign-in may take. React Native sets no limit of its own.
-const SIGN_IN_LIMIT_MS = 30_000;
+export const SIGN_IN_LIMIT_MS = 30_000;
 // The longest it may take to make a new sign-in the app's own.
 const TAKE_OVER_LIMIT_MS = 15_000;
 // After a sign-in that worked, the next screen should come at once. If it has
@@ -33,10 +33,15 @@ export function sortSignInError(error: unknown): SignInProblem {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function within<T>(work: Promise<T>, late: T): Promise<T> {
+// giveUp: stops the sign-in, so that it cannot succeed after the carer was told
+// that it did not work.
+async function within<T>(work: Promise<T>, late: T, giveUp: () => void): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(late), SIGN_IN_LIMIT_MS);
+    timer = setTimeout(() => {
+      giveUp();
+      resolve(late);
+    }, SIGN_IN_LIMIT_MS);
   });
   try {
     return await Promise.race([work, limit]);
@@ -51,6 +56,8 @@ type SignInReply = { userId: string | null; error: unknown };
 
 export function createSignIn(parts: {
   signIn: (email: string, password: string) => Promise<SignInReply>;
+  // Too late: this sign-in may store nothing any more.
+  giveUp: () => void;
   // Is the sign-in screen still there?
   stillSignInScreen: () => boolean;
   // Tells the flow. Normally Supabase's own message has done that already.
@@ -62,6 +69,7 @@ export function createSignIn(parts: {
     const { userId, error } = await within<SignInReply>(
       parts.signIn(email, password).catch(() => ({ userId: null, error: null })),
       { userId: null, error: { status: 0 } },
+      parts.giveUp,
     );
     if (error || userId === null) return sortSignInError(error);
     await sleep(NEXT_SCREEN_MS);
@@ -73,19 +81,20 @@ export function createSignIn(parts: {
 
 // --- Sign in again ----------------------------------------------------------------
 
-// The library stores a new sign-in only after one more answer from the server.
-// If that answer came after a sign-out, the session would be back on the phone,
-// perhaps under the next person. So that answer can be refused.
+// The library stores a new sign-in as soon as the server answers. If that
+// answer came after a sign-out, or after the time limit, the session would be
+// on the phone after all, perhaps in place of the next person's. So that answer
+// can be refused. Both ways of signing in go through here (supabase.ts).
 export function createTakeOver(send: typeof fetch) {
   let current: AbortController | null = null;
   let stops = 0;
 
   return {
-    // For createClient: { global: { fetch } }. Only the two requests that can
-    // end in storing a session are watched.
+    // For createClient: { global: { fetch } }. Only the requests that can end
+    // in storing a session are watched.
     fetch: ((input, init) => {
       const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
-      const watched = /\/auth\/v1\/(user|token\?grant_type=refresh_token)/.test(url);
+      const watched = /\/auth\/v1\/(user|token\?grant_type=(refresh_token|password))/.test(url);
       if (!current || !watched) return send(input, init);
       const { signal } = current;
       return new Promise<Response>((resolve, reject) => {
@@ -99,12 +108,16 @@ export function createTakeOver(send: typeof fetch) {
     }) as typeof fetch,
     // Call it before the new sign-in, and give the number to run().
     mark: () => stops,
-    // work: the library's setSession().
-    run: async <T>(mark: number, work: () => Promise<T>): Promise<T> => {
+    // work: the library's setSession() or signInWithPassword().
+    run: async <T>(
+      mark: number,
+      work: () => Promise<T>,
+      limitMs = TAKE_OVER_LIMIT_MS,
+    ): Promise<T> => {
       if (current || mark !== stops) throw new Error('Stopped');
       const mine = new AbortController();
       current = mine;
-      const timer = setTimeout(() => mine.abort(), TAKE_OVER_LIMIT_MS);
+      const timer = setTimeout(() => mine.abort(), limitMs);
       try {
         return await work();
       } finally {
@@ -112,7 +125,8 @@ export function createTakeOver(send: typeof fetch) {
         current = null;
       }
     },
-    // From now on it stores nothing any more. Call it at every sign-out.
+    // From now on it stores nothing any more. Call it at every sign-out,
+    // and when a sign-in took too long.
     stop: () => {
       stops += 1;
       current?.abort();
@@ -133,6 +147,8 @@ export type SignInAgainResult = 'done' | 'other_person' | 'signed_out' | SignInP
 export function createSignInAgain(parts: {
   signOutFinished: () => Promise<void>;
   signInElsewhere: (email: string, password: string) => Promise<OtherSignIn>;
+  // Too late: this sign-in may store nothing any more.
+  giveUp: () => void;
   readStoredSignIn: () => Promise<StoredSession>;
   sessionReplaced: () => void;
 }) {
@@ -167,8 +183,11 @@ export function createSignInAgain(parts: {
     const result = await within(
       steps().catch(() => 'other' as const),
       'no_connection',
+      () => {
+        late = true;
+        parts.giveUp();
+      },
     );
-    late = true;
     return result;
   };
 }

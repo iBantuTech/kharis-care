@@ -199,13 +199,12 @@ async function makeRoomFor(next: Identity, saved: SavedIdentity): Promise<void> 
 }
 
 // The same question again, once the server can be reached: the app may have
-// opened with the copy. 'stay' unless the server clearly says "not active".
+// opened with the copy. 'not_checked': no clear answer, so ask again later.
 // Saves, clears and signs out nothing.
-export async function checkMembership(userId: string): Promise<'stay' | 'not_active'> {
+export async function checkMembership(userId: string): Promise<MembershipAnswer['kind']> {
   const saved = await readSavedIdentity();
-  if (saved.kind !== 'found' || saved.identity.userId !== userId) return 'stay';
-  const answer = await lookUp(userId, LOOKUP_WITHOUT_COPY_MS);
-  return answer.kind === 'not_active' ? 'not_active' : 'stay';
+  if (saved.kind !== 'found' || saved.identity.userId !== userId) return 'not_checked';
+  return (await lookUp(userId, LOOKUP_WITHOUT_COPY_MS)).kind;
 }
 
 // Before the app signs a deactivated user out: send what still waits on this

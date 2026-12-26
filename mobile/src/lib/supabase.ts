@@ -16,7 +16,7 @@
 import { createClient } from '@supabase/supabase-js';
 import * as SecureStore from 'expo-secure-store';
 
-import { createTakeOver, type OtherSignIn } from './account-steps.ts';
+import { createTakeOver, type OtherSignIn, SIGN_IN_LIMIT_MS } from './account-steps.ts';
 import { createRenewalFilter, isRenewal, type RenewalResult } from './renewal-filter.ts';
 import type { StoredSession } from './session-rules.ts';
 import { createSessionStore, sessionStoreKey } from './session-store.ts';
@@ -86,7 +86,7 @@ const renewals = createRenewalFilter(
 // renewal waits.
 export const setServerThere = renewals.setServerThere;
 
-// For "Sign in again": see signInElsewhere().
+// So that a late answer to a sign-in can be refused.
 const takeOver = createTakeOver(renewals.fetch);
 
 // --- The client -------------------------------------------------------------------
@@ -121,9 +121,18 @@ export function readStoredSignIn(): Promise<StoredSession> {
 // most.
 export async function signInWithEmail(email: string, password: string) {
   takeOver.stop();
+  const mark = takeOver.mark();
   await sessionStore.signOutFinished();
-  return supabase.auth.signInWithPassword({ email, password });
+  return takeOver.run(
+    mark,
+    () => supabase.auth.signInWithPassword({ email, password }),
+    SIGN_IN_LIMIT_MS,
+  );
 }
+
+// A sign-in took too long and the carer was told so: a late answer stores
+// nothing any more.
+export const giveUpSignIn = takeOver.stop;
 
 // Waits for a sign-out that is still running, 10 seconds at most.
 export const signOutFinished = sessionStore.signOutFinished;

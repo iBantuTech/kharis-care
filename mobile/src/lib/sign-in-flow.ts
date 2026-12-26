@@ -14,7 +14,7 @@
 // Everything it needs is passed in (app-session.ts), so npm test can run it.
 // Never log here. Tested in mobile/tests/sign-in-flow.test.ts.
 
-import type { Identity, SavedIdentity } from './identity-rules.ts';
+import type { Identity, MembershipAnswer, SavedIdentity } from './identity-rules.ts';
 import { decideStart, EXPIRY_MARGIN_MS, type StoredSession } from './session-rules.ts';
 
 export type SessionView =
@@ -38,13 +38,15 @@ const MIN_LOADING_MS = 500;
 // A stored sign-in that cannot be read is read again: it can be a short fault.
 const READS = 3;
 const READ_AGAIN_MS = 500;
+// No clear answer to "still active?": asked again after this long.
+const CHECK_AGAIN_MS = 30_000;
 
 export type FlowParts = {
   readStoredSignIn: () => Promise<StoredSession>;
   readSavedIdentity: () => Promise<SavedIdentity>;
   // Throws an IdentityError (identity.ts).
   resolveIdentity: (userId: string) => Promise<Identity>;
-  checkMembership: (userId: string) => Promise<'stay' | 'not_active'>;
+  checkMembership: (userId: string) => Promise<MembershipAnswer['kind']>;
   // The words for "not active".
   notActiveMessage: string;
   sendBeforeSignOut: () => Promise<void>;
@@ -100,6 +102,9 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
   let queue: Promise<void> = Promise.resolve();
   // Ends the quiet membership check, so that a sign-out never waits for it.
   let endCheck: (() => void) | null = null;
+  // The one repeat of that check. Never more than one, and never for someone
+  // who has signed out.
+  let checkAgain: ReturnType<typeof setTimeout> | undefined;
 
   function add(step: () => Promise<void>): void {
     queue = queue.then(step).catch(() => {
@@ -210,6 +215,7 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
     userId: string,
     options: { keepHeld: boolean; notice: string | null; already?: boolean },
   ): Promise<SessionView> {
+    clearTimeout(checkAgain);
     parts.stopConnection();
     parts.setReportIdentity(null);
     await parts.stopSync().catch(() => {});
@@ -243,6 +249,7 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
     }
     if (activeUser !== null) {
       // Cannot happen: the sign-in screen only shows when nobody is signed in.
+      clearTimeout(checkAgain);
       activeUser = null;
       await parts.stopSync();
     }
@@ -280,15 +287,22 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
   }
 
   async function handleBack(): Promise<void> {
+    clearTimeout(checkAgain);
     if (waitingUser !== null) return handleTryAgain();
     const userId = activeUser;
     if (userId === null || signOutChosen()) return;
     // Quietly: the screen stays as it is.
     const verdict = await Promise.race([
       parts.checkMembership(userId),
-      new Promise<'stay'>((resolve) => (endCheck = () => resolve('stay'))),
+      new Promise<'not_checked'>((resolve) => (endCheck = () => resolve('not_checked'))),
     ]).finally(() => (endCheck = null));
-    if (verdict === 'stay' || signOutChosen()) return;
+    if (verdict === 'not_checked') {
+      // Sync can be connected by now, and then the keeper says nothing more.
+      checkAgain = setTimeout(() => {
+        if (activeUser === userId) back();
+      }, CHECK_AGAIN_MS);
+    }
+    if (verdict !== 'not_active' || signOutChosen()) return;
     await showAfter(SIGNING_OUT, async () => {
       // The keeper still runs: sending needs the session.
       await parts.sendBeforeSignOut();
@@ -319,6 +333,16 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
   let opened = false;
   let backWaits = false;
 
+  function back(): void {
+    // One is enough, however many short drops there were.
+    if (backWaits) return;
+    backWaits = true;
+    add(async () => {
+      backWaits = false;
+      await handleBack();
+    });
+  }
+
   return {
     open: () => {
       if (opened) return;
@@ -327,15 +351,7 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
     },
     signedIn: (userId) => addNow(() => handleSignedIn(userId)),
     signedOut: () => addNow(handleSignedOut),
-    back: () => {
-      // One is enough, however many short drops there were.
-      if (backWaits) return;
-      backWaits = true;
-      add(async () => {
-        backWaits = false;
-        await handleBack();
-      });
-    },
+    back,
     refused: () => addNow(handleRefused),
     tryAgain: () => addNow(handleTryAgain),
     leave: () => addNow(handleLeave),

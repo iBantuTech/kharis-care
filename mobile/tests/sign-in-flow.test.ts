@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { describe, test, type TestContext } from 'node:test';
 
-import type { Identity, SavedIdentity } from '../src/lib/identity-rules.ts';
+import type { Identity, MembershipAnswer, SavedIdentity } from '../src/lib/identity-rules.ts';
 import type { StoredSession } from '../src/lib/session-rules.ts';
 import {
   createSignInFlow,
@@ -45,7 +45,7 @@ function phone(
     clear: 'empties' as 'empties' | 'keeps' | 'refuses',
     signOutWorks: true,
     resolve: (async (userId) => identity(userId)) as (userId: string) => Promise<Identity>,
-    check: (async () => 'stay') as () => Promise<'stay' | 'not_active'>,
+    check: (async () => 'active') as () => Promise<MembershipAnswer['kind']>,
     send: async () => {},
     count: (name: string) => calls.filter((call) => call.startsWith(name)).length,
     // Everything that removes something.
@@ -366,15 +366,78 @@ describe('"we are back" while the app is open', () => {
 
   test('never two checks at once; many short drops give one more', async (t) => {
     const { p, flow } = await opened(t);
-    let answer = (_: 'stay') => {};
+    let answer = (_: 'active') => {};
     p.check = () => new Promise((resolve) => (answer = resolve));
     flow.back();
     await p.run();
     for (let i = 0; i < 5; i++) flow.back();
     await p.run();
     assert.equal(p.count('check'), 1);
-    answer('stay');
+    answer('active');
     await p.run();
+    assert.equal(p.count('check'), 2);
+  });
+
+  test('no clear answer: asked again every 30 seconds, until there is one', async (t) => {
+    const { p, flow } = await opened(t);
+    p.check = async () => 'not_checked';
+    flow.back();
+    await p.run(29);
+    assert.equal(p.count('check'), 1);
+    await p.run(32);
+    assert.equal(p.count('check'), 3);
+    p.check = async () => 'not_active';
+    await p.run(32);
+    assert.equal(p.count('check'), 4);
+    assert.deepEqual(flow.view(), { screen: 'sign_in', notice: 'words: not_active' });
+    await p.run(35);
+    assert.equal(p.count('check'), 4);
+  });
+
+  test('three times "we are back" without a clear answer: one repeat, not three', async (t) => {
+    const { p, flow } = await opened(t);
+    p.check = async () => 'not_checked';
+    for (let i = 0; i < 3; i++) {
+      flow.back();
+      await p.run(1);
+    }
+    assert.equal(p.count('check'), 3);
+    await p.run(32);
+    assert.equal(p.count('check'), 4);
+  });
+
+  test('a check cut off by a sign-out leaves no repeat, for the next person or the same', async (t) => {
+    for (const next of ['b', 'a']) {
+      const { p, flow } = await opened(t);
+      p.check = () => new Promise(() => {});
+      flow.back();
+      await p.run();
+      p.chosen = true;
+      p.stored = { kind: 'none' };
+      flow.signedOut();
+      await p.run();
+      p.chosen = false;
+      p.stored = signedInAs(next);
+      flow.signedIn(next);
+      await p.run(35);
+      assert.equal(flow.view().screen, 'open');
+      assert.equal(p.count('check'), 1);
+      t.mock.timers.reset();
+    }
+  });
+
+  test('a check cut off by "signed in" again is asked again; not after a sign-out', async (t) => {
+    const { p, flow } = await opened(t);
+    p.check = () => new Promise(() => {});
+    flow.back();
+    await p.run();
+    flow.signedIn('a');
+    await p.run(32);
+    assert.equal(p.count('check'), 2);
+    p.chosen = true;
+    p.stored = { kind: 'none' };
+    flow.signedOut();
+    await p.run(35);
     assert.equal(p.count('check'), 2);
   });
 

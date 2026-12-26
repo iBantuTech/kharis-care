@@ -134,11 +134,11 @@ Results on 2026-12-12: every step passed. Upload after reconnecting took about 8
 
 **What counts as a refusal.** Only a 4xx answer with one of these codes: `refresh_token_not_found`, `refresh_token_already_used`, `session_not_found`, `session_expired`, `user_not_found`, `user_banned`. Everything else, unknown errors included, means "try again later".
 
-**Coming back.** While the app is on screen without sync, it asks Supabase's health address after 2, 4 and 8 seconds, then every 15. Only Supabase's own answer counts. Then it renews the sign-in, connects sync and checks the membership. Nothing asks for the session while the token has expired and Supabase has not answered.
+**Coming back.** While the app is on screen without sync, it asks Supabase's health address after 2, 4 and 8 seconds, then every 15. Only Supabase's own answer counts. Then it renews the sign-in, connects sync and checks the membership. Without a clear answer about the membership it asks again every 30 seconds. Nothing asks for the session while the token has expired and Supabase has not answered.
 
 **When renewing keeps failing** although Supabase answers: after about 2 minutes, "We could not renew your sign-in. Your work is saved on this phone." with "Sign in again". Only the same person can go on, nothing is cleared, and the visit stays open behind it. Sentry gets the short code once.
 
-**Signing out.** Without a connection the app first warns: "You need the internet to sign in again." A sign-out takes 10 seconds at most.
+**Signing out.** Without a connection the app first warns: "You need the internet to sign in again." Removing the sign-in then takes 10 seconds at most.
 
 **The rule for a damaged or missing identity copy.** A missing copy does not prove that the phone is empty: Android deletes a value it cannot decrypt. So the records say whose they are. If they belong to the person signing in, everything stays. If not, they are cleared, but only when nothing would be lost. Otherwise the person is refused.
 
@@ -159,7 +159,9 @@ Results on 2026-12-12: every step passed. Upload after reconnecting took about 8
 - **No time limit offline, for now** (owner's decision, Dec 2026). Someone who finds the phone, or a carer deactivated while offline, can read what is already on it until it connects. The app lock, the encrypted database and the remote wipe must come before real data. On the data-protection adviser list.
 - **An offline sign-out leaves that session open on the server.** The phone cannot tell the server. The session is gone from the phone.
 - **A removal that fails while online.** The library still ends the session on the server. The app says that sign-out did not work and goes on until the token expires (1 hour at most). Then the carer must sign in again. Nothing is lost.
-- **An older build cannot read the new session format** and signs the carer out. Sign out before you install an older build.
+- **A sign-in that took longer than 30 seconds stores nothing**, also when the server answers later. The carer signs in again.
+- **A refusal is not remembered when the phone cannot delete the session.** The app shows the sign-in screen, but after a restart without signal it can open again with the same carer's own visits, until it is online. That is no more than the first limit above allows.
+- **An older build cannot read the new session format** and signs the carer out. Pieces of the session can then stay in the secure storage until a build from Task 14b or later signs out. Sign out before you install an older build.
 - **After a failed renewal the library waits 60 seconds, by the phone's clock.** If the clock is moved back in that time, the wait is longer.
 - **Coming back can take up to about a minute.**
 - **A damaged identity copy and "not active" together:** the waiting records are not sent. They stay on the phone.

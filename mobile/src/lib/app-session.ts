@@ -29,6 +29,7 @@ import {
 import { clearSentryIdentity, setSentryIdentity } from './sentry';
 import { createSignInFlow, type SessionView } from './sign-in-flow';
 import {
+  giveUpSignIn,
   readStoredSignIn,
   signInElsewhere,
   signInWithEmail,
@@ -88,6 +89,7 @@ export const signIn = createSignIn({
     const { data, error } = await signInWithEmail(email, password);
     return { userId: data.user?.id ?? null, error };
   },
+  giveUp: giveUpSignIn,
   stillSignInScreen: () => flow.view().screen === 'sign_in',
   signedIn: flow.signedIn,
 });
@@ -96,6 +98,7 @@ export const signIn = createSignIn({
 export const signInAgain = createSignInAgain({
   signOutFinished,
   signInElsewhere,
+  giveUp: giveUpSignIn,
   readStoredSignIn,
   sessionReplaced,
 });
