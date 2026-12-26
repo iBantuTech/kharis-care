@@ -671,7 +671,7 @@ npx expo start --dev-client --localhost --max-workers 2 --clear
 *Server:* the old session stays, so `sessions` goes up by 1 after step 8. That is expected.
 
 **O1, O7a, O2 and O3: one run**
-1. Prove "mobile data without internet" (see the rules). Then Wi-Fi **on**. Run ADD VISITS and CHECK 1. Mock location app on.
+1. Prove "mobile data without internet" (see the rules). Then Wi-Fi **on**. Run ADD VISITS and CHECK 1. Mock location app on. **If the SIM cannot give it**, still do this run for O1, O2 and O3: keep mobile data **off** in step 3, skip steps 9 and 10, and in step 11 turn airplane mode **off** just before Wi-Fi **on**. O7a and O7b stay WAITING.
 2. Open the app. Wait for "Online. Nothing waiting to upload". Open a new visit and wait for its tasks.
 3. Wi-Fi **off**, mobile data **on**, then airplane mode **on**, in this order. Later, only mobile data comes back.
 4. Check in and wait 20 seconds. Answer one task. Type half a note. Do not save it.

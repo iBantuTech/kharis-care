@@ -151,7 +151,7 @@ export function createConnectionKeeper(parts: KeeperParts): ConnectionKeeper {
   // A failure heard outside a round: the library's automatic renewal.
   let strayFailure = false;
   // The end time of a session the server has just given, but that looks
-  // expired because the phone's clock is ahead.
+  // expired because the phone's clock is ahead. A failed renewal ends it.
   let trustedEnd: number | null = null;
   let lastFailure: RenewalFailure = { code: null, status: null };
   let reported = false;
@@ -462,6 +462,7 @@ export function createConnectionKeeper(parts: KeeperParts): ConnectionKeeper {
       result.kind === 'unclear'
         ? { code: result.code, status: result.status }
         : { code: null, status: null };
+    trustedEnd = null;
     if (round) {
       round.failed = true;
       return;

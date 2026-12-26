@@ -53,6 +53,7 @@ const flow = createSignInFlow({
   startConnection,
   stopConnection,
   signOutOnThisPhone,
+  giveUpSignIn,
   // Ids only (uuids): never the email or a name.
   setReportIdentity: (identity) =>
     identity

@@ -44,6 +44,8 @@ function phone(
     // clearLocalData(): 'refuses' while a record exists only on the phone.
     clear: 'empties' as 'empties' | 'keeps' | 'refuses',
     signOutWorks: true,
+    // "Sign in again" under way: what it will store.
+    signInAgain: null as StoredSession | null,
     resolve: (async (userId) => identity(userId)) as (userId: string) => Promise<Identity>,
     check: (async () => 'active') as () => Promise<MembershipAnswer['kind']>,
     send: async () => {},
@@ -58,8 +60,16 @@ function phone(
       for (let j = 0; j < 4; j++) await new Promise((resolve) => setImmediate(resolve));
     },
   };
+  // The new session of a "Sign in again" that nobody stopped.
+  const arrive = () => {
+    if (p.signInAgain) p.stored = p.signInAgain;
+  };
   const flow = createSignInFlow({
-    readStoredSignIn: async () => p.stored,
+    readStoredSignIn: async () => {
+      const stored = p.stored;
+      arrive(); // Just after the read: too late to be seen by it.
+      return stored;
+    },
     readSavedIdentity: async () => p.saved,
     resolveIdentity: async (userId) => {
       calls.push(`resolve ${userId}`);
@@ -81,7 +91,10 @@ function phone(
       p.saved = { kind: 'none' };
     },
     startSync: async () => void calls.push('sync on'),
-    stopSync: async () => void calls.push('sync off'),
+    stopSync: async () => {
+      calls.push('sync off');
+      arrive();
+    },
     clearLocalData: async ({ keepHeld }) => {
       calls.push(keepHeld ? 'clear, keep held' : 'clear all');
       if (p.clear === 'refuses') throw new Error('records waiting');
@@ -94,6 +107,10 @@ function phone(
       calls.push('sign out');
       if (p.signOutWorks) p.stored = { kind: 'none' };
       return p.signOutWorks;
+    },
+    giveUpSignIn: () => {
+      calls.push('give up');
+      p.signInAgain = null;
     },
     setReportIdentity: (who) => void calls.push(who ? `report as ${who.userId}` : 'report as nobody'),
   });
@@ -551,8 +568,24 @@ describe('the server ended the sign-in', () => {
     const { p, flow } = await opened(t);
     flow.refused();
     await p.run();
-    assert.deepEqual(p.calls, ['keeper on']);
+    assert.deepEqual(p.calls, ['give up', 'keeper on']);
     assert.equal(flow.view().screen, 'open');
+  });
+
+  test('"Sign in again" was slower: stopped first, so no new session is ever removed', async (t) => {
+    const { p, flow } = await opened(t);
+    p.stored = signedInAs('a', -HOUR);
+    p.signInAgain = signedInAs('a');
+    const removed: StoredSession[] = [];
+    const push = p.calls.push.bind(p.calls);
+    p.calls.push = (...names: string[]) => {
+      if (names[0] === 'sign out') removed.push(p.stored);
+      return push(...names);
+    };
+    flow.refused();
+    await p.run();
+    assert.deepEqual(removed, [signedInAs('a', -HOUR)]);
+    assert.deepEqual(flow.view(), { screen: 'sign_in', notice: SIGN_IN_ENDED });
   });
 
   test("during the carer's own sign-out: that one goes on", async (t) => {

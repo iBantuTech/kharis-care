@@ -404,6 +404,30 @@ describe('6. when it counts as renewed', () => {
     assert.equal(keeper.state(), 'ok');
     assert.equal(p.count('ask'), asked);
   });
+
+  test('a clock hours ahead, and later renewals fail: the message comes, and goes again', async (t) => {
+    for (const failure of [TOO_MANY, { kind: 'no_answer' }] as const) {
+      const { p, keeper } = phone(t);
+      const renewed = async () => {
+        keeper.renewalResult({ kind: 'renewed' });
+        p.stored = { kind: 'found', userId: 'user-a', expiresAt: Date.now() - 3 * HOUR };
+      };
+      p.renew = renewed;
+      open(keeper);
+      await p.run(5);
+      keeper.syncChanged(connected);
+      await p.run(60);
+      assert.equal(keeper.state(), 'ok');
+      p.renew = async () => keeper.renewalResult(failure);
+      keeper.renewalResult(failure);
+      await p.run(150);
+      assert.equal(keeper.state(), 'not_renewed');
+      p.renew = renewed;
+      await p.run(16);
+      assert.equal(keeper.state(), 'ok');
+      t.mock.timers.reset();
+    }
+  });
 });
 
 describe('7. a clear refusal', () => {
