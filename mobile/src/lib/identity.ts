@@ -13,31 +13,57 @@
 // and it stays while rejected notes are kept for that user (Task 13b).
 // A different user is checked online first; the phone is cleared for them
 // only once they are known to be an active member (Task 18c review).
+//
+// Only a clear "not active" from our server may sign a carer out. No signal,
+// a Wi-Fi login page or a server error never does (Task 14b). What an answer
+// means is decided in identity-rules.ts.
+//
+// Nothing here logs anything.
 
 import * as SecureStore from 'expo-secure-store';
 
-import { clearLocalData, onlyOnPhoneCount, sendWaitingRecords } from '@/lib/powersync/database';
+import { mayAskForSession } from '@/lib/connection';
+import {
+  afterLookup,
+  type Identity,
+  type MembershipAnswer,
+  readIdentityCopy,
+  type SavedIdentity,
+  sortMembershipReply,
+} from '@/lib/identity-rules';
+import {
+  clearLocalData,
+  onlyOnPhoneCount,
+  RecordsWaitingError,
+  sendWaitingRecords,
+  stopSync,
+  whoseRecords,
+} from '@/lib/powersync/database';
 import { supabase } from '@/lib/supabase';
+
+export type { Identity };
 
 const STORE_KEY = 'kharis.identity';
 
-export type Identity = {
-  userId: string;
-  membershipId: string;
-  agencyId: string;
-};
+// The longest a read or a write of the copy may take.
+const STORE_LIMIT_MS = 5_000;
+// The longest the lookup may take. Short when the app can open without it.
+const LOOKUP_WITH_COPY_MS = 5_000;
+const LOOKUP_WITHOUT_COPY_MS = 15_000;
 
-export type IdentityProblem = 'unreachable' | 'not_active' | 'other_user_notes' | 'failed';
+// not_active and other_user_notes: this person cannot use this phone now.
+// not_checked and storage: try again. Never sign out or clear for these two.
+export type IdentityProblem = 'not_active' | 'other_user_notes' | 'not_checked' | 'storage';
 
 const MESSAGES: Record<IdentityProblem, string> = {
-  unreachable:
-    'You need an internet connection the first time you sign in on this phone. ' +
-    'If you are online, the server may be waking up: please try again in a few minutes.',
   not_active: 'This account is not active in an agency. Please speak to your manager.',
   other_user_notes:
     'This phone holds records from another user that have not reached the server. ' +
     'That user must sign in on this phone first, or speak to their manager.',
-  failed: 'Something went wrong while checking your account. Please try again.',
+  not_checked:
+    'Connect to the internet to finish signing in. ' +
+    'If you are online, please try again in a few minutes.',
+  storage: 'This phone could not save your sign-in. Please close the app and open it again.',
 };
 
 export class IdentityError extends Error {
@@ -49,98 +75,148 @@ export class IdentityError extends Error {
   }
 }
 
-function isIdentity(value: unknown): value is Identity {
-  const v = value as Partial<Identity> | null;
-  return (
-    typeof v === 'object' &&
-    v !== null &&
-    typeof v.userId === 'string' &&
-    typeof v.membershipId === 'string' &&
-    typeof v.agencyId === 'string'
-  );
+// The work's result, or `late` when it takes too long or fails. A result that
+// comes later is ignored.
+async function within<T>(work: Promise<T>, limitMs: number, late: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(late), limitMs);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } catch {
+    return late;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
+// --- The copy on this phone ---------------------------------------------------
+
+// Never throws. A read that fails or hangs is 'unreadable', not 'none'.
+export function readSavedIdentity(): Promise<SavedIdentity> {
+  return within(SecureStore.getItemAsync(STORE_KEY).then(readIdentityCopy), STORE_LIMIT_MS, {
+    kind: 'unreadable',
+  });
+}
+
+// For the screens: who is signed in, or null when that cannot be read.
 export async function getCachedIdentity(): Promise<Identity | null> {
-  const raw = await SecureStore.getItemAsync(STORE_KEY);
-  if (raw === null) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return isIdentity(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const saved = await readSavedIdentity();
+  return saved.kind === 'found' ? saved.identity : null;
 }
 
 export async function clearIdentity(): Promise<void> {
   await SecureStore.deleteItemAsync(STORE_KEY);
 }
 
-// Online lookup of the user's active membership. RLS lets every member
-// read their own row. Saves nothing (saveIdentity does).
-async function lookUpIdentity(userId: string): Promise<Identity> {
-  const { data, error, status } = await supabase
-    .from('memberships')
-    .select('id, agency_id, status')
-    .eq('user_id', userId);
-
-  if (error) {
-    // No response at all, or the server is down or waking up.
-    if (status === 0 || status >= 500) throw new IdentityError('unreachable');
-    throw new IdentityError('failed');
-  }
-
-  const active = (data ?? []).filter((row) => row.status === 'active');
-  if (active.length !== 1) throw new IdentityError('not_active');
-
-  return {
-    userId,
-    membershipId: active[0].id,
-    agencyId: active[0].agency_id,
-  };
+async function saveIdentity(identity: Identity): Promise<void> {
+  const saving = SecureStore.setItemAsync(STORE_KEY, JSON.stringify(identity)).then(() => true);
+  if (!(await within(saving, STORE_LIMIT_MS, false))) throw new IdentityError('storage');
 }
 
-async function saveIdentity(identity: Identity): Promise<Identity> {
-  await SecureStore.setItemAsync(STORE_KEY, JSON.stringify(identity));
+// --- The question to the server -------------------------------------------------
+
+// Is this user an active member? RLS lets every member read their own row.
+// Never throws, and changes nothing: a late answer is simply not heard.
+async function lookUp(userId: string, limitMs: number): Promise<MembershipAnswer> {
+  const notChecked: MembershipAnswer = { kind: 'not_checked' };
+  const stop = new AbortController();
+  try {
+    return await within(askServer(userId, stop.signal), limitMs, notChecked);
+  } finally {
+    stop.abort();
+  }
+}
+
+async function askServer(userId: string, signal: AbortSignal): Promise<MembershipAnswer> {
+  if (!(await mayAskForSession())) return { kind: 'not_checked' };
+  const { data } = await supabase.auth.getSession();
+  if (signal.aborted || data.session?.user.id !== userId) return { kind: 'not_checked' };
+  const reply = await supabase
+    .from('memberships')
+    .select('id, agency_id, user_id, status', { count: 'exact' })
+    .eq('user_id', userId)
+    // Without a session the library would send the public key instead, and the
+    // answer would say nothing about this user. So their token is named here.
+    .setHeader('Authorization', `Bearer ${data.session.access_token}`)
+    .abortSignal(signal);
+  return sortMembershipReply(userId, reply);
+}
+
+// --- For _layout.tsx ------------------------------------------------------------
+
+// Called after sign-in and at start-up with a saved session, before
+// startSync(). Returns the identity, or throws an IdentityError with a plain
+// message.
+export async function resolveIdentity(userId: string): Promise<Identity> {
+  const saved = await readSavedIdentity();
+  const own = saved.kind === 'found' && saved.identity.userId === userId ? saved.identity : null;
+
+  // The phone still holds the previous user's data.
+  if (saved.kind === 'found' && !own && (await onlyOnPhoneCount()) > 0) {
+    throw new IdentityError('other_user_notes');
+  }
+
+  // The server is asked BEFORE anything is deleted: if this user is refused, or
+  // the server cannot be reached, nobody took over, and the previous user's
+  // drafts and rejected copies stay (CodeRabbit, 2026-12-23).
+  const answer = await lookUp(userId, own ? LOOKUP_WITH_COPY_MS : LOOKUP_WITHOUT_COPY_MS);
+  const after = afterLookup(answer, own);
+
+  if (after.next === 'finish_online') throw new IdentityError('not_checked');
+  if (after.next === 'sign_out') {
+    // Only this same user's records.
+    if (own) await sendBeforeSignOut();
+    throw new IdentityError('not_active');
+  }
+
+  const { identity } = after;
+  if (!own) await makeRoomFor(identity, saved);
+  const unchanged =
+    own?.membershipId === identity.membershipId && own.agencyId === identity.agencyId;
+  if (!unchanged) await saveIdentity(identity);
   return identity;
 }
 
-// Called after sign-in and at start-up with a saved session.
-// Returns the identity, or throws an IdentityError with a plain message.
-export async function resolveIdentity(userId: string): Promise<Identity> {
-  const cached = await getCachedIdentity();
-
-  if (cached && cached.userId !== userId) {
-    // The phone still holds the previous user's data.
-    if ((await onlyOnPhoneCount()) > 0) throw new IdentityError('other_user_notes');
-    // Check the new user BEFORE anything is deleted: if they are refused, or
-    // the server cannot be reached, nobody took over, and the previous
-    // user's drafts and rejected copies stay (CodeRabbit, 2026-12-23).
-    const next = await lookUpIdentity(userId);
+// The server has confirmed this user, and the phone holds, or may hold,
+// someone else's data. That is so without a copy too: Android's secure storage
+// deletes a value it cannot decrypt any more and then says "nothing saved".
+async function makeRoomFor(next: Identity, saved: SavedIdentity): Promise<void> {
+  // No copy, or a damaged one: the records themselves say whose they are. When
+  // they are this user's own, everything stays.
+  if (saved.kind !== 'found' && (await whoseRecords(next)) === 'theirs') return;
+  try {
     // Nothing would be lost: clear it all, the previous user's rejected
     // notes and drafts included (the server holds the rejected records), so
-    // this user starts empty. clearLocalData still refuses if a record waits.
+    // this user starts empty. It refuses if a record exists only here.
     await clearLocalData({ keepHeld: false });
-    await clearIdentity();
-    return saveIdentity(next);
-  }
-
-  const sameUserCopy = cached && cached.userId === userId ? cached : null;
-
-  try {
-    return await saveIdentity(await lookUpIdentity(userId));
   } catch (e) {
-    // Offline or server unreachable: the saved copy for this same user is
-    // good enough. Never for a first sign-in.
-    if (e instanceof IdentityError && e.problem === 'unreachable' && sameUserCopy) {
-      return sameUserCopy;
-    }
-    // Deactivated with records still waiting on this phone: send them before
-    // the app signs them out, so the server can hold them for a decision.
-    // Only this same user's records. If sending fails, they stay on the
-    // phone and the next sign-in tries again.
-    if (e instanceof IdentityError && e.problem === 'not_active' && sameUserCopy) {
-      await sendWaitingRecords().catch(() => {});
-    }
+    if (e instanceof RecordsWaitingError) throw new IdentityError('other_user_notes');
     throw e;
+  }
+  await clearIdentity();
+}
+
+// The same question again, once the server can be reached: the app may have
+// opened with the copy. 'stay' unless the server clearly says "not active".
+// Saves, clears and signs out nothing.
+export async function checkMembership(userId: string): Promise<'stay' | 'not_active'> {
+  const saved = await readSavedIdentity();
+  if (saved.kind !== 'found' || saved.identity.userId !== userId) return 'stay';
+  const answer = await lookUp(userId, LOOKUP_WITHOUT_COPY_MS);
+  return answer.kind === 'not_active' ? 'not_active' : 'stay';
+}
+
+// Before the app signs a deactivated user out: send what still waits on this
+// phone, so the server can hold it for a decision. Stops sync first and waits
+// for that. If anything fails, the records stay on the phone, and the next
+// sign-in tries again. Never throws.
+export async function sendBeforeSignOut(): Promise<void> {
+  try {
+    await stopSync();
+    await sendWaitingRecords();
+  } catch {
+    // They stay in the queue.
   }
 }

@@ -1,6 +1,6 @@
 # Sync tests: the five Phase 0 tests, with evidence (Task 10)
 
-Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14). T4b was run again after Task 13b (2026-12-16): PASS, see section 7. The three-day offline test (Task 14) was run on a second phone from 19 to 22 Dec 2026: data PASS, session recovery FAIL, see section 11.
+Status: complete. T1, T2, T4a and T5 were run in Task 10 (2026-12-12); T3 and T4b in Task 10b (2026-12-14). T4b was run again after Task 13b (2026-12-16): PASS, see section 7. The three-day offline test (Task 14) was run on a second phone from 19 to 22 Dec 2026: data PASS, session recovery FAIL, see section 11. The repair (Task 14b) and its phone tests are in section 12.
 
 This is the G1 evidence (Plan 4: "all five sync tests pass on Android"). The G1 decision note (keep or replace Supabase and PowerSync) is written by the planner with the user from this record. A FAIL is a valid result and is recorded in full, never patched quietly.
 
@@ -402,16 +402,19 @@ The Metro terminal showed one `DEV sync_probe: 23505, already on the server, cou
 
 Nothing here was fixed in Task 10 or 10b. The phases are proposals for the planner and the owner; each fix is its own task with its own brief. "Phase 1" means the first real care tables (visits).
 
-**Status after Task 13b (2026-12-16).** The table below is the original list. Items not named here have not changed.
+**Status after Task 14b (Dec 2026).** The second table is the original list. Items not named here have not changed.
 
 | # | Status |
 |---|---|
+| 2 | **Built in Task 14b.** The sign-in is renewed as soon as Supabase answers, before sync connects. Phone proof: O2 (section 12) |
 | 3 | **Done.** The connector logs the error code, HTTP status and error type |
 | 7 | **Done for the probe.** A rejected note leaves the upload queue, so it no longer holds back downloads. Exception: with 100 held notes for one author, the next one waits in the queue |
 | 8 | **Done for the probe.** Refused notes are held on the server or kept on the phone, never dropped. Real care tables still need their own version, and managers need screens |
 | 9 | **Done.** A refused note is never shown as uploaded |
-| 10 | **Partly done.** A deactivated carer's unsent notes are sent and held. A running app still does not explain the deactivation until it is opened again |
+| 10 | **Mostly done (Task 14b).** A deactivated carer's unsent records are sent and held. After an outage or a start the carer is told and signed out. A phone that stays online is not told at once. Phone proof: O8 (section 12) |
 | 11 | **Still open.** The refusals still share `P0001`; the phone compares the message text, in one file |
+| 13 | **Built in Task 14b.** See [first-sync.md](first-sync.md), section 9. Phone proof: O1 to O4 (section 12) |
+| 14 | **Waiting:** a release build without `--skip-server` (section 12, Part 3) |
 
 | # | Finding (seen in) | Why it matters | Proposed fix | Proposed phase |
 |---|---|---|---|---|
@@ -529,3 +532,314 @@ No Sentry event arrived from the Huawei after the reconnect. The release build h
 - Hosted was changed during the test, never for Carer A or Agency A: Task 17 erased and rebuilt Agency B test data and tested as Carer B on the S9; Carer A was signed out on the S9.
 - The build needed the one-line workaround (item 14) and R8 was off (item 15).
 - The quick sync check could not include the checks that need developer buttons.
+
+## 12. Opening without signal (Task 14b)
+
+**Why.** Task 14 found that a carer with an expired sign-in and no signal landed on the sign-in screen (fixes list item 13). How it works now: [first-sync.md](first-sync.md), section 9.
+
+### When each test runs
+
+| When | Phone and build | Tests |
+|---|---|---|
+| **Done, 26 Dec 2026** | S9, development build, on the cable | O6, O9, O10, O13 |
+| **Before merge**, after the CodeRabbit rounds, on the final code | S9, development build, on the cable | O1, O7a, O2 and O3 as one run, then O5, then O7b |
+| **After merge, before G2 (Fri 15 Jan 2027)** | S9 | O8, O11 (development build) |
+| **Date open: when the owner has the phone. Needed before G2 (Fri 15 Jan 2027).** It takes one day and one night. Fallback, if the owner decides so: the same tests in a release build on the S9 | Huawei, release build | O1, O2, O3, O4, as separate steps |
+| **By Fri 8 Jan 2027** | S9, development build | O12, O14 |
+
+If a test before the merge fails: no merge. Fix it on this branch and run that test again. If a later fix changes the sign-in or sync code, decide which tests to repeat before the merge.
+
+If the SIM cannot give mobile data without internet (see the rules), O7a and O7b may follow the merge, marked WAITING.
+
+**G1 condition C2 stays open** until the Huawei tests have passed.
+
+### Rules
+
+- **S9:** Carer B. **Huawei:** Carer A.
+- Fake words only. Mock location app on. On the Huawei, check first that the mock position is used.
+- Mobile data **off** on the phone under test, except where a step says otherwise. The laptop needs its own internet.
+- **"Mobile data without internet"** means mobile data on, Wi-Fi off, and a SIM with no data bundle and no airtime. It takes the place of Wi-Fi without internet: the app does not look at the kind of connection, only at whether Supabase answers.
+- **Prove it first.** The 4G or LTE sign shows, **and** a website not opened before hangs, fails or shows the operator's "buy data" page in Chrome. If Chrome says "offline" at once, it does not count. Write the result as "PASS on mobile data without internet".
+- "Wait 65 minutes" means: airplane mode on, nothing connects. Do not change the token lifetime.
+- **Development build:** keep the cable in and Metro running, also in airplane mode. Red boxes in airplane mode are normal: tap Dismiss.
+- Run **CHECK 1** before and after every test, and write down the numbers.
+- If something differs: stop, take a picture, report it.
+
+**CHECK 1: the counts** (SQL editor, only reads)
+
+```sql
+select u.email, m.status,
+  (select count(*) from auth.sessions s where s.user_id = u.id) as sessions,
+  (select count(*) from public.visit_events e where e.membership_id = m.id) as events,
+  (select count(*) from public.visit_task_results r where r.membership_id = m.id) as answers,
+  (select count(*) from public.visit_notes n where n.membership_id = m.id) as notes,
+  (select count(*) from public.held_records h where h.membership_id = m.id) as held
+from auth.users u join public.memberships m on m.user_id = u.id
+where u.email in ('carer.a@test.local', 'carer.b@test.local')
+order by u.email;
+```
+
+**CHECK 2: what arrived** (only reads; for the Huawei write `carer.a`). Nothing may be there twice.
+
+```sql
+with me as (
+  select m.id from public.memberships m join auth.users u on u.id = m.user_id
+   where u.email = 'carer.b@test.local')
+select 'event' as kind, e.kind as what, e.occurred_at, e.received_at
+  from public.visit_events e where e.membership_id = (select id from me)
+union all
+select 'answer', r.outcome || coalesce(' ' || r.reason, ''), r.occurred_at, r.received_at
+  from public.visit_task_results r where r.membership_id = (select id from me)
+union all
+select 'note', left(n.body, 40), n.occurred_at, n.received_at
+  from public.visit_notes n where n.membership_id = (select id from me)
+union all
+select 'HELD', h.target_table || ' ' || h.reason_code, null, h.received_at
+  from public.held_records h where h.membership_id = (select id from me)
+order by received_at desc
+limit 40;
+```
+
+**ADD VISITS: once at the start of each test day.** Six visits for Carer B; use a new one for each test. For Carer A change three words: `carer.b` to `carer.a`, `owner.b` to `owner.a`, `B3` to `A3`.
+
+```sql
+begin;
+select
+  set_config('test.carer', (select m.id::text from public.memberships m
+    join auth.users u on u.id = m.user_id where u.email = 'carer.b@test.local'), true),
+  set_config('request.jwt.claims', json_build_object(
+    'sub', (select id from auth.users where email = 'owner.b@test.local'),
+    'role', 'authenticated')::text, true);
+set local role authenticated;
+select n as visit, public.add_visit(
+    (select c.id from public.clients c where c.display_name = 'Test Client B3'),
+    current_setting('test.carer')::uuid,
+    date_trunc('minute', now()) + n * interval '5 min',
+    date_trunc('minute', now()) + interval '10 hours') as visit_id
+from generate_series(1, 6) as n
+order by n;
+commit;
+```
+
+**Start Metro** (development build), from `C:\dev\kharis-care\mobile`:
+
+```powershell
+npx expo start --dev-client --localhost --max-workers 2 --clear
+```
+
+### Part 1: before merge (S9, development build)
+
+**O6. Nobody signed in, offline**
+1. Wait for "Nothing waiting to upload". Tap **Sign out**.
+2. Airplane mode **on**.
+3. Type any email and password. Tap **Sign in**.
+4. *See:* "No connection. You need the internet to sign in. After that, the app also works without it." The button works again.
+5. Airplane mode **off**.
+
+*Server:* no change.
+
+**O9. Ordinary sign-out and sign-in, with the time**
+1. Sign in as Carer B. *See:* the visits.
+2. Start the screen recorder.
+3. Tap **Sign out**.
+4. *See:* the sign-in screen. **Write down the seconds from the tap to that screen.** More than 2 seconds: tell the planner before the PR.
+5. Sign in as Carer B again. *See:* the same visits.
+
+*Server:* the record counts do not change.
+
+**O13. A different carer on the same phone**
+1. Open a visit as Carer B. Type half a note. Do not save it.
+2. Go back. Tap **Sign out**.
+3. *See:* the question about the unsaved note. Tap **Delete and sign out**.
+4. Sign in as **Carer A**.
+5. *See:* only Carer A's visits, nothing of Test Client B3, and "Online".
+6. Sign out. Sign in as Carer B.
+7. *See:* Carer B's visits. The half note is gone.
+
+*Server:* the record counts do not change.
+
+**O10. Sign out offline, with the time**
+1. Wait for "Nothing waiting to upload". Airplane mode **on**.
+2. Wait for "No connection. Your work is saved on this phone."
+3. Start the screen recorder. Tap **Sign out**.
+4. *See:* "You need the internet to sign in again. Sign out anyway?" Tap **Go back**. *See:* still signed in.
+5. Tap **Sign out** again, then **Sign out** in the question. **Write down the seconds.** More than 2 seconds: tell the planner before the PR.
+6. Phone Settings, Apps, Kharis Care, **Force stop**. Open the app.
+7. *See:* the sign-in screen and no visits.
+8. Airplane mode **off**. Sign in again.
+
+*Server:* the old session stays, so `sessions` goes up by 1 after step 8. That is expected.
+
+**O1, O7a, O2 and O3: one run**
+1. Prove "mobile data without internet" (see the rules). Then Wi-Fi **on**. Run ADD VISITS and CHECK 1. Mock location app on.
+2. Open the app. Wait for "Online. Nothing waiting to upload". Open a new visit and wait for its tasks.
+3. Wi-Fi **off**, mobile data **on**, then airplane mode **on**, in this order. Later, only mobile data comes back.
+4. Check in and wait 20 seconds. Answer one task. Type half a note. Do not save it.
+5. Wait 65 minutes. **Restart the phone.** Airplane mode must still be on.
+6. On the laptop, run `adb reverse tcp:8081 tcp:8081` (a restart removes it). Start the mock location app again.
+7. Open the app. *See (O1, O3):* the visit list, **not** the sign-in screen. The visit says "Checked in". Open it: the half note is back.
+8. Finish and save the note. Check out. *See:* four records, all Waiting to upload.
+9. **O7a.** Airplane mode **off**, Wi-Fi still off. Check the 4G sign and Chrome again. Open the app. *See:* within about 30 seconds "No connection. Your work is saved on this phone." The visits stay.
+10. **Force stop** the app. Open it. Wait 2 minutes. *See:* the visit list, not the sign-in screen.
+11. **O2.** Stay on My visits. Start the screen recorder. Wi-Fi **on**, then do not touch the app. *See:* "Online" and "Nothing waiting to upload", without a restart. **Write down the seconds** from the Wi-Fi sign. Expected: within about a minute.
+12. Mobile data **off**. Run CHECK 1 and CHECK 2. *Server:* `events` +2, `answers` +1, `notes` +1, nothing twice.
+
+**O5. The server ends the sign-in**
+1. Mobile data **off**, Wi-Fi **on**, "Online". Airplane mode **on**. In the visit of the run above, answer **another** task and save one note. Wait 65 minutes.
+2. In the SQL editor, end Carer B's sessions. This signs Carer B out on every phone.
+
+```sql
+delete from auth.sessions
+ where user_id = (select id from auth.users where email = 'carer.b@test.local');
+```
+
+3. Airplane mode **off**. Leave the app open.
+4. *See:* the sign-in screen with "Your sign-in has ended. Please sign in again. Anything not yet sent is still on this phone."
+5. Sign in as **Carer A**. *See:* refused: "This phone holds records from another user…"
+6. Sign in as **Carer B**. *See:* the visits, and both records become Saved.
+
+*Server:* Carer B `answers` +1, `notes` +1, once each. Carer A's record counts do not change.
+
+**O7b. Sign out with an expired sign-in**
+1. Run CHECK 1. Nothing waiting to upload. Wi-Fi **off**, mobile data **on**, then airplane mode **on**. Wait 65 minutes.
+2. Airplane mode **off**, Wi-Fi still off. Check the 4G sign and Chrome. Open the app and wait for "No connection".
+3. Start the screen recorder. Tap **Sign out** and confirm. **Write down the seconds.** More than 2 seconds: tell the planner before the merge.
+4. **Force stop** the app. Open it. *See:* the sign-in screen and no visits.
+5. Mobile data **off**, Wi-Fi **on**. Sign in.
+
+*Server:* the record counts do not change. `sessions` goes up by 1, as in O10.
+
+### Part 2: after merge, before G2 (S9)
+
+**O8. Deactivated while offline**
+1. Airplane mode **on**. Wait for "No connection".
+2. Open a visit. Answer one task and save one note.
+3. *See:* both say Waiting to upload.
+4. In the SQL editor, run the **deactivate** block from [tasks-and-notes.md](tasks-and-notes.md), section 11, V33, step 3.
+5. Run CHECK 1. *See:* Carer B `deactivated`.
+6. Airplane mode **off**. Leave the app open.
+7. *See:* within about a minute, the sign-in screen with "This account is not active in an agency. Please speak to your manager." This message proves that the row count arrived from hosted: without the count, the app keeps the carer signed in.
+8. Run CHECK 2. *See:* two new `HELD` rows with `author_not_active`.
+9. Run the **reactivate** block (V33, step 5). Sign in as Carer B.
+10. *See:* the visits, and the two records as Rejected.
+
+*Server:* `held` +2, `answers` and `notes` the same.
+
+**O11. Online for more than 65 minutes**
+1. Developer options: **Stay awake** on. Phone on the charger, normal Wi-Fi.
+2. Open the app. Leave it open and on screen for 70 minutes.
+3. Open a visit and save a note.
+4. *See:* Saved, with no sign-in.
+
+*Server:* `notes` +1.
+
+**O12a. Sign out while a record is being sent on a bad connection.** The app never lets a carer sign out while a record waits, so this is as close as they can get.
+1. Mobile data without internet (see the rules).
+2. Open a visit. Answer one task.
+3. Go back. *See:* **Sign out** is dimmed, with "You can sign out once everything has uploaded."
+4. Scroll and open visits for a minute. *See:* the app does not hang.
+5. Wi-Fi **on**.
+6. *See:* the answer becomes Saved, usually within a minute.
+7. Tap **Sign out** as soon as it can be tapped. *See:* the sign-in screen, within 10 seconds.
+8. Sign in again.
+
+*Server:* `answers` +1.
+
+**O12b. Deactivated, with several records being sent**
+1. Mobile data without internet (see the rules). Wait for "No connection".
+2. Open a visit. Answer five tasks.
+3. Run the deactivate block (O8, step 4).
+4. Wi-Fi **on**.
+5. *See:* the "not active" message within about a minute. The app does not hang.
+6. Run CHECK 2. *See:* five new `HELD` rows, nothing twice.
+7. Run the reactivate block. Sign in again.
+
+*Server:* `held` +5.
+
+**O14. "Sign in again" with a half-typed note behind it** (development build). The developer button makes every renewal fail on this phone only. It changes nothing on the server and lasts until the app closes.
+1. S9 on the cable, Metro running. Open the app as Carer B.
+2. Airplane mode **on**. Wait 65 minutes.
+3. My visits, at the bottom: tap **Make renewals fail**. *See:* "Renewing the sign-in: fails on purpose".
+4. Open a visit. Type half a note. Do not save it.
+5. Airplane mode **off**. Stay on this visit.
+6. *See:* after about 2 to 3 minutes, at the bottom: "We could not renew your sign-in. Your work is saved on this phone."
+7. Tap **Sign in again**. Sign in as **Carer A**. *See:* "That is someone else's account. Nothing has changed…"
+8. Now sign in as **Carer B**.
+9. *See:* the page closes, the same visit is open, the half note is still in the box, and the message is gone.
+10. Finish and save the note. *See:* Saved.
+11. My visits: tap **Let renewals work again**.
+
+*Server:* Carer B `notes` +1. Carer A's record counts do not change. Sentry may show one "Sign-in not renewed" issue: mark it Resolved.
+
+### Part 3: the release build and the Huawei
+
+**The build** (fixes list item 14). In the gitignored `android/app/build.gradle`, remove only `"--skip-server"`; the line becomes `extraPackagerArgs = ["--max-workers", "2"]`. Stop Metro. From `C:\dev\kharis-care\mobile\android`, with R8 off for this build:
+
+```powershell
+.\gradlew.bat app:assembleRelease -x lint -x lintVitalRelease -x test "-PreactNativeArchitectures=arm64-v8a" "-Pandroid.enableMinifyInReleaseBuilds=false"
+```
+
+Then install it over the old app (do not uninstall), one phone on the cable at a time:
+
+```powershell
+adb install -r app\build\outputs\apk\release\app-release.apk
+```
+
+**O1 and O2. Open offline, then come back**
+1. Online: open the app. *See:* "Online".
+2. Airplane mode **on**. Open a visit and type half a note. Do not save it.
+3. Wait 65 minutes.
+4. **Force stop** the app. Open it.
+5. *See:* the visit list, **not** the sign-in screen.
+6. Open the same visit. *See:* the half note is back.
+7. Check in. Answer one task. Finish and save the note. Check out.
+8. *See:* four records, all Waiting to upload.
+9. Go to My visits. Start the screen recorder.
+10. Airplane mode **off**. Do not touch the app.
+11. *See (O2):* "Online" and "Nothing waiting to upload", without a restart. **Write down the seconds from the moment Wi-Fi connects.** Expected: within about a minute.
+
+*Server:* `events` +2, `answers` +1, `notes` +1.
+
+**O3. Phone restart during a visit**
+1. Online: open a new visit. Check in. Wait for Saved.
+2. Airplane mode **on**. Answer one task. Wait 65 minutes.
+3. **Restart the phone.** Check that airplane mode is still on.
+4. Start the mock location app again. Open Kharis Care. *See:* the visit list, with this visit "Checked in".
+5. Save a note. Check out.
+6. Airplane mode **off**. *See:* everything Saved.
+
+*Server:* `events` +2, `answers` +1, `notes` +1.
+
+**O4. Overnight and a low battery**
+1. Evening, online: open the app. *See:* "Online".
+2. Airplane mode **on**. Check in to a visit. Save one note.
+3. Leave the phone **off** the charger. Let the battery fall below 15 percent at some point.
+4. Below 15 percent: open the app and answer one task. *See:* it is saved.
+5. Next morning, still offline: **Force stop** the app. Open it.
+6. *See:* the visit list. All three records say Waiting to upload.
+7. Check out. Airplane mode **off**. *See:* everything Saved.
+
+*Server:* `events` +2, `answers` +1, `notes` +1.
+
+### Results
+
+| Test | S9 | Huawei | Times and notes |
+|---|---|---|---|
+| O1 Opens offline with an expired sign-in | WAITING | WAITING | |
+| O2 Comes back without a restart | WAITING | WAITING | |
+| O3 Phone restart during a visit | WAITING | WAITING | |
+| O4 Overnight, low battery | only as the fallback | WAITING | |
+| O5 The server ends the sign-in | WAITING | not planned | |
+| O6 Nobody signed in, offline | PASS | not planned | 26 Dec 2026. The right words about 0.3 s after the tap; the button came back |
+| O7a Connected, but no internet (mobile data) | WAITING | not planned | |
+| O7b Sign out with an expired sign-in (mobile data without internet) | WAITING | not planned | |
+| Short check on real Wi-Fi without internet: the visits stay, "No connection", and it comes back by itself | WAITING | not planned | Does not block the merge |
+| O8 Deactivated while offline | WAITING | not planned | |
+| O9 Ordinary sign-out and sign-in | PASS | not planned | 26 Dec 2026. Sign-out took 1.4 s, online (screen recording). The same 6 visits came back; server counts unchanged |
+| O10 Sign out offline | PASS | not planned | 26 Dec 2026. The warning came, and Go back kept the carer signed in with the 6 visits. Sign-out took about 1.5 s, in airplane mode (screen recording). After a force stop, still offline: the sign-in screen, no visits. After signing in online the 6 visits came back. Sessions went from 1 to 2, as expected; other server counts unchanged |
+| O11 Online for more than 65 minutes | WAITING | not planned | |
+| O12a, O12b Records being sent on a bad connection | WAITING | not planned | |
+| O13 A different carer on the same phone | PASS | not planned | 26 Dec 2026. The draft question came, and Go back kept the draft. Carer A saw nothing of Carer B and synced; Carer B's 6 visits came back without the deleted draft. Two sign-outs, about 1.3 s each, online (screen recording). Server counts unchanged |
+| O14 "Sign in again" | WAITING | not planned | |
+| Release build without `--skip-server` | | WAITING | |
+| Production-bundle check ([packages.md](packages.md), section 4) | | WAITING | |

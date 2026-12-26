@@ -3,8 +3,8 @@
 // This file is the whole answer to "what does the phone send to Sentry?".
 // Other files only call initSentry(), setSentryIdentity(),
 // clearSentryIdentity(), setSentryScreen(), reportRejectedNote(),
-// reportRejectedVisitEvent(), reportRejectedTaskAnswer() and
-// reportRejectedVisitNote().
+// reportRejectedVisitEvent(), reportRejectedTaskAnswer(),
+// reportRejectedVisitNote() and reportSignInNotRenewed().
 //
 // The rule: IDS ONLY. A Sentry event may carry the Supabase user id, the
 // agency id, the app version, the device model and OS, the screen's route
@@ -142,6 +142,25 @@ export function reportRejectedTaskAnswer(reason: RejectedReason, author: Author)
 
 export function reportRejectedVisitNote(reason: RejectedReason, author: Author): void {
   reportRejected('visit note', reason, author);
+}
+
+// Task 14b: Supabase answers, but the sign-in cannot be renewed. The short
+// error code and the HTTP status only (renewal-filter.ts lets nothing else
+// through): never a token or a server text. Once per run of the app.
+export function reportSignInNotRenewed(failure: {
+  code: string | null;
+  status: number | null;
+}): void {
+  const code = failure.code ?? 'no code';
+  const status = failure.status ?? 'no answer';
+  try {
+    Sentry.captureMessage(`Sign-in not renewed: ${code}, ${status}`, {
+      level: 'error',
+      fingerprint: ['sign-in-not-renewed', code],
+    });
+  } catch {
+    // Reporting must never get in the way.
+  }
 }
 
 let lastScreen: string | null = null;

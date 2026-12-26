@@ -434,9 +434,17 @@ async function closeGate(): Promise<void> {
 
 // --- Sync -------------------------------------------------------------------
 
+// 'on' from startSync() until sync is stopped, the user's sign-out goes ahead
+// or the phone is cleared. 'starting': startSync() is still at work.
+let sync: 'off' | 'starting' | 'on' = 'off';
+
 // Connect after sign-in (or at start-up when a saved session exists).
 // From then on PowerSync downloads and uploads by itself, and reconnects
 // after the phone comes back online. Opens the save gate for this user.
+// Only call it once it is known who the user is (identity.ts).
+//
+// It does not wait for the connection: with a weak signal that can take long,
+// and the app must open at once (Task 14b). The sync status shows how it goes.
 //
 // WebSocket, not the default HTTP stream (decided 2026-12-12): on the demo
 // phone (Samsung S9, Android 10) the HTTP sync stream never got an answer
@@ -444,16 +452,52 @@ async function closeGate(): Promise<void> {
 // phone's browser reached the same server. WebSocket worked first time.
 // Re-check HTTP on newer phones before the real app.
 export async function startSync(): Promise<void> {
+  sync = 'starting';
   gateClosed = false;
   signOutChosen = false;
   draftsSealed = false;
   // Never in the way of syncing: tried again at the next start.
   await finishLeftoverTaps().catch(() => {});
-  await db.connect(connector, { connectionMethod: SyncStreamConnectionMethod.WEB_SOCKET });
+  // Stopped meanwhile, or another startSync() has connected already.
+  if (sync !== 'starting') return;
+  sync = 'on';
+  connect();
+}
+
+// Connect again now, instead of at PowerSync's next try: Supabase answers again
+// (connection-keeper.ts, Task 14b). Changes nothing else: not the save gate,
+// not the sign-out choice, not the drafts.
+//
+// Does nothing unless startSync() has run and sync was not stopped since.
+// Before that, the phone can still hold the previous carer's data.
+// Does nothing either while sync is connected or connecting, or while a record
+// is being sent: connecting again ends the old connection first, and that
+// waits for the record. PowerSync's own next try, 5 seconds later, does it then.
+export function reconnectSync(): void {
+  if (sync !== 'on') return;
+  const { connected, connecting, dataFlowStatus } = db.currentStatus;
+  if (connected || connecting || dataFlowStatus.uploading) return;
+  connect();
+}
+
+function connect(): void {
+  connector.allowUploads();
+  db.connect(connector, { connectionMethod: SyncStreamConnectionMethod.WEB_SOCKET }).catch(() => {
+    // Not an outage: PowerSync tries those again by itself. reconnectSync()
+    // and the next startSync() try again.
+  });
+}
+
+// Before every disconnect: that waits for the upload, so the upload stops
+// first. What was not finished stays in the queue.
+function switchSyncOff(): void {
+  sync = 'off';
+  connector.stopUploads();
 }
 
 // Stop syncing. Keeps all local data, including waiting notes.
 export async function stopSync(): Promise<void> {
+  switchSyncOff();
   await db.disconnect();
 }
 
@@ -571,6 +615,29 @@ export async function onlyOnPhoneCount(): Promise<number> {
   return (await waitingUploadCount()) + (await notSentCount());
 }
 
+// Whose records and drafts are these? For when the copy of the identity is
+// damaged (identity.ts). ONE query, for the same reason as above. A record
+// without a clear owner counts as someone else's.
+export async function whoseRecords(person: {
+  userId: string;
+  membershipId: string;
+}): Promise<'theirs' | 'someone_elses' | 'none'> {
+  const row = await db.get<{ theirs: number; everyones: number }>(
+    `SELECT coalesce(sum(owner IS wanted), 0) AS theirs, count(*) AS everyones FROM (
+       SELECT json_extract(data, '$.data.membership_id') AS owner, ?1 AS wanted FROM ps_crud
+       UNION ALL SELECT user_id, ?2 FROM pending_events
+       UNION ALL SELECT user_id, ?2 FROM held_notes
+       UNION ALL SELECT user_id, ?2 FROM held_events
+       UNION ALL SELECT user_id, ?2 FROM held_task_results
+       UNION ALL SELECT user_id, ?2 FROM held_visit_notes
+       UNION ALL SELECT user_id, ?2 FROM note_drafts
+     )`,
+    [person.membershipId, person.userId],
+  );
+  if (row.everyones === 0) return 'none';
+  return row.theirs === row.everyones ? 'theirs' : 'someone_elses';
+}
+
 // When someone accepts a held record, the server's copy arrives through sync
 // with the same id (and created_at or received_at, which only the server
 // sets). The rejected copy is then no longer needed.
@@ -606,8 +673,12 @@ export async function prepareSignOut(
   const waiting = await onlyOnPhoneCount();
   const drafts = options.discardDrafts ? 0 : await draftCount();
   const blocking = waiting + drafts;
-  if (blocking > 0) gateClosed = false;
-  else signOutChosen = true;
+  if (blocking > 0) {
+    gateClosed = false;
+  } else {
+    signOutChosen = true;
+    sync = 'off'; // Nothing may connect again during the sign-out.
+  }
   return blocking;
 }
 
@@ -636,6 +707,7 @@ export class RecordsWaitingError extends Error {
 // Refuses, and clears nothing, when a record would be lost: while any waits in
 // the upload queue, or (keepHeld: false) while any was not sent.
 export async function clearLocalData({ keepHeld }: { keepHeld: boolean }): Promise<boolean> {
+  switchSyncOff();
   await closeGate();
   // First, even when the rest must stay: these times are never the only copy
   // of anything (CodeRabbit, 2026-12-21).

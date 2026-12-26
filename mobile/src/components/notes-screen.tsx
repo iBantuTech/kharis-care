@@ -29,18 +29,16 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { useSignOut } from '@/components/use-sign-out';
 import { getCachedIdentity, type Identity } from '@/lib/identity';
 import {
-  prepareSignOut,
   removeAcceptedCopies,
   SavingClosedError,
   saveNote,
-  startSync,
   unfiledNoteIds,
   waitingUploadCount,
 } from '@/lib/powersync/database';
 import type { HeldNoteRow, SyncProbeRow } from '@/lib/powersync/schema';
-import { supabase } from '@/lib/supabase';
 
 const MAX_NOTE = 200;
 
@@ -121,7 +119,7 @@ export default function NotesScreen() {
   const { data: notes } = useQuery<NoteRow>(NOTES_SQL, [identity?.userId ?? '']);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
+  const { busy: signingOut, problem: signOutProblem, signOut } = useSignOut();
   const [problem, setProblem] = useState<string | null>(null);
   // null until the first count is known: sign-out stays disabled until then.
   const [waiting, setWaiting] = useState<number | null>(null);
@@ -197,46 +195,6 @@ export default function NotesScreen() {
 
   const addNote = () => saveDraft(null);
   const correctNote = (id: string) => saveDraft(id);
-
-  async function signOut() {
-    if (signingOut || saving) return;
-    setSigningOut(true);
-    setProblem(null);
-    // True unless we stopped because notes are waiting (then the gate is
-    // already open again).
-    let attempted = true;
-    try {
-      // Closes the save gate, lets any save in progress finish, then counts
-      // the notes that exist only on this phone, so no note can slip in
-      // between the check and sign-out.
-      const count = await prepareSignOut();
-      if (count > 0) {
-        attempted = false;
-        const stillQueued = await waitingUploadCount();
-        setWaiting(stillQueued);
-        if (stillQueued === 0) setProblem(NOT_SENT_BLOCKS_SIGN_OUT);
-        return;
-      }
-      // This phone only: the local session is removed first (works
-      // offline), then only this phone's session is revoked on the server.
-      // Other devices with the same login are not touched.
-      await supabase.auth.signOut({ scope: 'local' });
-    } catch {
-      // Handled below.
-    } finally {
-      // Normally the session is gone now and _layout.tsx clears the phone.
-      // If it is somehow still there, sign-out did not happen: reconnect,
-      // which reopens saving, and say so.
-      if (attempted) {
-        const { data } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-        if (data.session) {
-          await startSync().catch(() => {});
-          setProblem('Sign-out did not work. Please try again.');
-        }
-      }
-      setSigningOut(false);
-    }
-  }
 
   const connection = status.connected
     ? 'Online'
@@ -367,6 +325,11 @@ export default function NotesScreen() {
             {waiting !== null && waiting > 0 ? (
               <Text style={[styles.statusText, { color: colors.muted }]}>
                 You can sign out once all your notes have uploaded.
+              </Text>
+            ) : null}
+            {signOutProblem ? (
+              <Text style={styles.problem} accessibilityRole="alert">
+                {signOutProblem}
               </Text>
             ) : null}
             {notSent > 0 ? (

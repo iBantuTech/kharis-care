@@ -37,6 +37,7 @@ import {
 } from '@/lib/powersync/connector';
 import { getCachedIdentity } from '@/lib/identity';
 import { saveNote, waitingUploadCount } from '@/lib/powersync/database';
+import { devAreRenewalsFailing, devFailRenewals } from '@/lib/supabase';
 import { devLocationProviderName, devUseAndroidLocation } from '@/lib/visits/location';
 
 function shortId(id: string): string {
@@ -45,16 +46,23 @@ function shortId(id: string): string {
 
 // On the visits screen (Task 17): the way to the notes screen, and a switch
 // that makes this phone find its location without Google services, as the
-// Huawei does. The switch lasts until the app closes.
+// Huawei does. Since Task 14b also a switch that makes every renewal of the
+// sign-in fail, to test "Sign in again". Both last until the app closes.
 export function DevVisitTools() {
   const dark = useColorScheme() === 'dark';
   const text = dark ? '#f2f2f2' : '#111111';
   const [provider, setProvider] = useState(devLocationProviderName);
   const withoutGoogle = provider === 'Android';
+  const [renewalsFail, setRenewalsFail] = useState(devAreRenewalsFailing);
 
   function switchLocation() {
     devUseAndroidLocation(!withoutGoogle);
     setProvider(devLocationProviderName());
+  }
+
+  function switchRenewals() {
+    devFailRenewals(!renewalsFail);
+    setRenewalsFail(devAreRenewalsFailing());
   }
 
   return (
@@ -75,6 +83,17 @@ export function DevVisitTools() {
         style={({ pressed }) => [styles.button, pressed && styles.dimmed]}>
         <Text style={styles.buttonText}>
           {withoutGoogle ? 'Use Google location again' : 'Find location without Google'}
+        </Text>
+      </Pressable>
+      <Text style={[styles.info, { color: text }]}>
+        Renewing the sign-in: {renewalsFail ? 'fails on purpose' : 'normal'}
+      </Text>
+      <Pressable
+        onPress={switchRenewals}
+        accessibilityRole="button"
+        style={({ pressed }) => [styles.button, pressed && styles.dimmed]}>
+        <Text style={styles.buttonText}>
+          {renewalsFail ? 'Let renewals work again' : 'Make renewals fail'}
         </Text>
       </Pressable>
     </View>

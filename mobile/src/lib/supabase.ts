@@ -1,70 +1,25 @@
-// The app's single Supabase client.
+// The app's single Supabase client, and the only way to sign in and out.
 //
 // The session (access token, refresh token, user) is kept in the phone's
-// secure storage (expo-secure-store), split into chunks because large values
-// are not safe there (some iOS releases refused values above about 2 KB).
+// secure storage: session-store.ts. A failed renewal of it never signs anyone
+// out unless the server clearly refuses: renewal-filter.ts (Task 14b).
+//
+// Always use signOutOnThisPhone(), signInWithEmail() and signInElsewhere()
+// from this file. Never call supabase.auth.signOut(), signInWithPassword() or
+// setSession() directly: a sign-out could then remove the next person's
+// session, or leave one behind.
+//
+// This file does not start renewing by itself: connection.ts does, and hears
+// the results through watchRenewals(). Never import connection.ts here.
 // Nothing in this file logs anything: no token or session may reach a log.
 
 import { createClient } from '@supabase/supabase-js';
 import * as SecureStore from 'expo-secure-store';
-import { AppState } from 'react-native';
 
-// Characters per chunk. The session JSON is plain ASCII in practice, so this
-// stays under the 2 KB that older iOS releases accepted.
-const CHUNK_SIZE = 1800;
-
-// Secure-store keys may only use letters, digits, '.', '-' and '_'.
-// Supabase's key looks like "sb-<project ref>-auth-token", which fits.
-const countKey = (key: string) => `${key}.count`;
-const chunkKey = (key: string, index: number) => `${key}.${index}`;
-
-async function readCount(key: string): Promise<number> {
-  const raw = await SecureStore.getItemAsync(countKey(key));
-  const count = raw === null ? 0 : Number.parseInt(raw, 10);
-  return Number.isInteger(count) && count > 0 ? count : 0;
-}
-
-async function removeChunks(key: string, from: number, to: number): Promise<void> {
-  for (let i = from; i < to; i++) {
-    await SecureStore.deleteItemAsync(chunkKey(key, i));
-  }
-}
-
-const chunkedSecureStorage = {
-  async getItem(key: string): Promise<string | null> {
-    const count = await readCount(key);
-    if (count === 0) return null;
-    const parts: string[] = [];
-    for (let i = 0; i < count; i++) {
-      const part = await SecureStore.getItemAsync(chunkKey(key, i));
-      // A missing piece means the value is broken: treat it as "no session",
-      // so the user simply signs in again.
-      if (part === null) return null;
-      parts.push(part);
-    }
-    return parts.join('');
-  },
-
-  async setItem(key: string, value: string): Promise<void> {
-    const previousCount = await readCount(key);
-    const count = Math.max(1, Math.ceil(value.length / CHUNK_SIZE));
-    for (let i = 0; i < count; i++) {
-      await SecureStore.setItemAsync(
-        chunkKey(key, i),
-        value.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
-      );
-    }
-    await SecureStore.setItemAsync(countKey(key), String(count));
-    // Delete leftover pieces from a longer earlier value.
-    await removeChunks(key, count, previousCount);
-  },
-
-  async removeItem(key: string): Promise<void> {
-    const count = await readCount(key);
-    await SecureStore.deleteItemAsync(countKey(key));
-    await removeChunks(key, 0, count);
-  },
-};
+import { createTakeOver, type OtherSignIn } from './account-steps.ts';
+import { createRenewalFilter, isRenewal, type RenewalResult } from './renewal-filter.ts';
+import type { StoredSession } from './session-rules.ts';
+import { createSessionStore, sessionStoreKey } from './session-store.ts';
 
 function requireEnv(name: string, value: string | undefined): string {
   if (!value) {
@@ -82,22 +37,136 @@ const supabaseKey = requireEnv(
   process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
 );
 
+// --- What came of each renewal --------------------------------------------------
+
+type RenewalListener = (result: RenewalResult) => void;
+
+let renewalListener: RenewalListener | null = null;
+// The last result nobody has heard yet.
+let unheardResult: RenewalResult | null = null;
+
+// One listener (connection.ts). It gets the last result at once when there
+// was one before it started listening. Returns the "stop" function.
+export function watchRenewals(listener: RenewalListener): () => void {
+  renewalListener = listener;
+  const missed = unheardResult;
+  unheardResult = null;
+  if (missed) listener(missed);
+  return () => {
+    if (renewalListener === listener) renewalListener = null;
+  };
+}
+
+// Development builds only (Task 14b): every renewal gets a server error, so
+// that "We could not renew your sign-in" can be tested. Nothing is sent. It
+// lasts until the app closes. The bundler removes it from a production build.
+let devRenewalsFail = false;
+
+export function devFailRenewals(on: boolean): void {
+  if (__DEV__) devRenewalsFail = on;
+}
+
+export function devAreRenewalsFailing(): boolean {
+  return __DEV__ && devRenewalsFail;
+}
+
+const renewals = createRenewalFilter(
+  (input, init) =>
+    __DEV__ && devRenewalsFail && isRenewal(input)
+      ? Promise.resolve(new Response('{}', { status: 503 }))
+      : fetch(input, init),
+  (result) => {
+    if (renewalListener) renewalListener(result);
+    else unheardResult = result;
+  },
+  false, // Not known yet: the app has just opened.
+);
+
+// connection.ts says whether Supabase can be reached. Until it says yes, a
+// renewal waits.
+export const setServerThere = renewals.setServerThere;
+
+// For "Sign in again": see signInElsewhere().
+const takeOver = createTakeOver(renewals.fetch);
+
+// --- The client -------------------------------------------------------------------
+
+const sessionKey = sessionStoreKey(supabaseUrl);
+const sessionStore = createSessionStore(SecureStore, sessionKey);
+
 export const supabase = createClient(supabaseUrl, supabaseKey, {
   auth: {
-    storage: chunkedSecureStorage,
+    storage: sessionStore.storage,
+    storageKey: sessionKey,
     persistSession: true,
-    autoRefreshToken: true,
+    // Off: otherwise the library renews while it starts, and everything else
+    // waits for that. connection.ts starts it once the server answers.
+    autoRefreshToken: false,
     // No web sign-in links on a phone.
     detectSessionInUrl: false,
   },
+  global: { fetch: takeOver.fetch },
 });
 
-// Refresh the token only while the app is on screen (Supabase's documented
-// React Native pattern). In the background the refresh timer is stopped.
-AppState.addEventListener('change', (state) => {
-  if (state === 'active') {
-    supabase.auth.startAutoRefresh();
-  } else {
-    supabase.auth.stopAutoRefresh();
-  }
-});
+// --- Signing in and out -------------------------------------------------------------
+
+// Whose session is stored on this phone, and until when. Works offline, and
+// never returns a token. supabase.auth.getSession() cannot tell "signed out"
+// from "no signal".
+export function readStoredSignIn(): Promise<StoredSession> {
+  return sessionStore.read();
+}
+
+// A new sign-in. Waits for a sign-out that is still running, 10 seconds at
+// most.
+export async function signInWithEmail(email: string, password: string) {
+  takeOver.stop();
+  await sessionStore.signOutFinished();
+  return supabase.auth.signInWithPassword({ email, password });
+}
+
+// Waits for a sign-out that is still running, 10 seconds at most.
+export const signOutFinished = sessionStore.signOutFinished;
+
+// For "Sign in again": a sign-in in memory only, beside the app's own. Nothing
+// stored on the phone changes until takeOver() is called, so we can first see
+// who it is.
+export async function signInElsewhere(email: string, password: string): Promise<OtherSignIn> {
+  const mark = takeOver.mark();
+  const other = createClient(supabaseUrl, supabaseKey, {
+    auth: {
+      storageKey: `${sessionKey}-again`,
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+  const { data, error } = await other.auth.signInWithPassword({ email, password });
+  const { session } = data;
+  return {
+    userId: session?.user.id ?? null,
+    error,
+    takeOver: async () => {
+      if (!session) return new Error('No session');
+      // Stored by the library, in the same place as always.
+      const { access_token, refresh_token } = session;
+      const taken = await takeOver.run(mark, () =>
+        supabase.auth.setSession({ access_token, refresh_token }),
+      );
+      return taken.error;
+    },
+    drop: () => void other.auth.signOut({ scope: 'local' }).catch(() => {}),
+  };
+}
+
+// Signs out on this phone only. Works offline, and takes 10 seconds at most.
+// Call it only AFTER everything that can stop a sign-out (records waiting, the
+// question about notes, the offline warning): it can remove the session at
+// once. true: the session is gone. false: it did not work and can be tried
+// again; nothing on the phone may be cleared then.
+export function signOutOnThisPhone(): Promise<boolean> {
+  takeOver.stop();
+  return sessionStore.signOut(() =>
+    renewals.whileSigningOut(() => supabase.auth.signOut({ scope: 'local' })),
+  );
+}
