@@ -55,9 +55,10 @@ async function within<T>(work: Promise<T>, late: T, giveUp: () => void): Promise
 type SignInReply = { userId: string | null; error: unknown };
 
 export function createSignIn(parts: {
-  signIn: (email: string, password: string) => Promise<SignInReply>;
-  // Too late: this sign-in may store nothing any more.
-  giveUp: () => void;
+  // The next three: see createTakeOver().
+  begin: () => number;
+  signIn: (attempt: number, email: string, password: string) => Promise<SignInReply>;
+  giveUp: (attempt: number) => void;
   // Is the sign-in screen still there?
   stillSignInScreen: () => boolean;
   // Tells the flow. Normally Supabase's own message has done that already.
@@ -66,10 +67,11 @@ export function createSignIn(parts: {
   // Gives back what went wrong. When it worked, the next screen replaces the
   // sign-in screen long before this ends, so the answer is never seen.
   return async (email: string, password: string): Promise<SignInProblem> => {
+    const attempt = parts.begin();
     const { userId, error } = await within<SignInReply>(
-      parts.signIn(email, password).catch(() => ({ userId: null, error: null })),
+      parts.signIn(attempt, email, password).catch(() => ({ userId: null, error: null })),
       { userId: null, error: { status: 0 } },
-      parts.giveUp,
+      () => parts.giveUp(attempt),
     );
     if (error || userId === null) return sortSignInError(error);
     await sleep(NEXT_SCREEN_MS);
@@ -84,10 +86,27 @@ export function createSignIn(parts: {
 // The library stores a new sign-in as soon as the server answers. If that
 // answer came after a sign-out, or after the time limit, the session would be
 // on the phone after all, perhaps in place of the next person's. So that answer
-// can be refused. Both ways of signing in go through here (supabase.ts).
+// can be refused.
+//
+// Both ways of signing in share the one in supabase.ts, so there is one newest
+// attempt on the phone. Only that one can store a session.
+//
+// On the phone fetch() answers as soon as the headers are there. The body can
+// still hang, so it is read here, while the attempt can still be stopped.
+async function wholeAnswer(reply: Response): Promise<Response> {
+  const { status, statusText, headers } = reply;
+  return new Response((await reply.text()) || null, { status, statusText, headers });
+}
+
 export function createTakeOver(send: typeof fetch) {
   let current: AbortController | null = null;
-  let stops = 0;
+  // The newest attempt, or a higher number when it was stopped.
+  let newest = 0;
+
+  function stop(): void {
+    newest += 1;
+    current?.abort();
+  }
 
   return {
     // For createClient: { global: { fetch } }. Only the requests that can end
@@ -102,19 +121,24 @@ export function createTakeOver(send: typeof fetch) {
         if (signal.aborted) return stopped();
         signal.addEventListener('abort', stopped);
         send(input, init)
+          .then(wholeAnswer)
           .then(resolve, reject)
           .finally(() => signal.removeEventListener('abort', stopped));
       });
     }) as typeof fetch,
-    // Call it before the new sign-in, and give the number to run().
-    mark: () => stops,
+    // At the start of every sign-in: the older ones are over. Give the number
+    // to run() and giveUp().
+    begin: (): number => {
+      stop();
+      return newest;
+    },
     // work: the library's setSession() or signInWithPassword().
     run: async <T>(
-      mark: number,
+      attempt: number,
       work: () => Promise<T>,
       limitMs = TAKE_OVER_LIMIT_MS,
     ): Promise<T> => {
-      if (current || mark !== stops) throw new Error('Stopped');
+      if (current || attempt !== newest) throw new Error('Stopped');
       const mine = new AbortController();
       current = mine;
       const timer = setTimeout(() => mine.abort(), limitMs);
@@ -125,12 +149,13 @@ export function createTakeOver(send: typeof fetch) {
         current = null;
       }
     },
-    // From now on it stores nothing any more. Call it at every sign-out,
-    // and when a sign-in took too long.
-    stop: () => {
-      stops += 1;
-      current?.abort();
+    // This attempt took too long: it stores nothing any more. A newer one is
+    // left alone.
+    giveUp: (attempt: number): void => {
+      if (attempt === newest) stop();
     },
+    // No attempt stores anything any more. Call it at every sign-out.
+    stop,
   };
 }
 
@@ -146,19 +171,21 @@ export type SignInAgainResult = 'done' | 'other_person' | 'signed_out' | SignInP
 
 export function createSignInAgain(parts: {
   signOutFinished: () => Promise<void>;
-  signInElsewhere: (email: string, password: string) => Promise<OtherSignIn>;
-  // Too late: this sign-in may store nothing any more.
-  giveUp: () => void;
+  // The next three: see createTakeOver().
+  begin: () => number;
+  signInElsewhere: (attempt: number, email: string, password: string) => Promise<OtherSignIn>;
+  giveUp: (attempt: number) => void;
   readStoredSignIn: () => Promise<StoredSession>;
   sessionReplaced: () => void;
 }) {
   // userId: whose visits are open. Only they may go on.
   return async (userId: string, email: string, password: string): Promise<SignInAgainResult> => {
+    const attempt = parts.begin();
     let late = false;
 
     const steps = async (): Promise<SignInAgainResult> => {
       await parts.signOutFinished();
-      const other = await parts.signInElsewhere(email, password);
+      const other = await parts.signInElsewhere(attempt, email, password);
       if (other.error || other.userId === null) return sortSignInError(other.error);
       if (other.userId !== userId) {
         other.drop();
@@ -185,7 +212,7 @@ export function createSignInAgain(parts: {
       'no_connection',
       () => {
         late = true;
-        parts.giveUp();
+        parts.giveUp(attempt);
       },
     );
     return result;

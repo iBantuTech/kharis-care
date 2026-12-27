@@ -29,12 +29,14 @@ import {
 import { clearSentryIdentity, setSentryIdentity } from './sentry';
 import { createSignInFlow, type SessionView } from './sign-in-flow';
 import {
+  beginSignIn,
   giveUpSignIn,
   readStoredSignIn,
   signInElsewhere,
   signInWithEmail,
   signOutFinished,
   signOutOnThisPhone,
+  stopSignIns,
   supabase,
 } from './supabase';
 
@@ -53,7 +55,7 @@ const flow = createSignInFlow({
   startConnection,
   stopConnection,
   signOutOnThisPhone,
-  giveUpSignIn,
+  stopSignIns,
   // Ids only (uuids): never the email or a name.
   setReportIdentity: (identity) =>
     identity
@@ -86,8 +88,9 @@ export function startSession(): void {
 
 // The sign-in screen.
 export const signIn = createSignIn({
-  signIn: async (email, password) => {
-    const { data, error } = await signInWithEmail(email, password);
+  begin: beginSignIn,
+  signIn: async (attempt, email, password) => {
+    const { data, error } = await signInWithEmail(attempt, email, password);
     return { userId: data.user?.id ?? null, error };
   },
   giveUp: giveUpSignIn,
@@ -98,6 +101,7 @@ export const signIn = createSignIn({
 // While the app is open and the sign-in could not be renewed.
 export const signInAgain = createSignInAgain({
   signOutFinished,
+  begin: beginSignIn,
   signInElsewhere,
   giveUp: giveUpSignIn,
   readStoredSignIn,

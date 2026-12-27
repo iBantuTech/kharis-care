@@ -108,8 +108,8 @@ function phone(
       if (p.signOutWorks) p.stored = { kind: 'none' };
       return p.signOutWorks;
     },
-    giveUpSignIn: () => {
-      calls.push('give up');
+    stopSignIns: () => {
+      calls.push('stop sign-ins');
       p.signInAgain = null;
     },
     setReportIdentity: (who) => void calls.push(who ? `report as ${who.userId}` : 'report as nobody'),
@@ -568,7 +568,7 @@ describe('the server ended the sign-in', () => {
     const { p, flow } = await opened(t);
     flow.refused();
     await p.run();
-    assert.deepEqual(p.calls, ['give up', 'keeper on']);
+    assert.deepEqual(p.calls, ['stop sign-ins', 'keeper on']);
     assert.equal(flow.view().screen, 'open');
   });
 

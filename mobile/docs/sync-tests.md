@@ -551,7 +551,7 @@ If a test before the merge fails: no merge. Fix it on this branch and run that t
 
 If the SIM cannot give mobile data without internet (see the rules), O7a and O7b may follow the merge, marked WAITING.
 
-**G1 condition C2 stays open** until the Huawei tests have passed.
+**G1 condition C2 stays open** until O1 to O4 have passed in a release build, on the Huawei or, if the owner decides so, on the S9. Task 14 already gave the three-day result for the data (section 11); these tests give the missing part, the session recovery.
 
 ### Rules
 

@@ -117,22 +117,22 @@ export function readStoredSignIn(): Promise<StoredSession> {
   return sessionStore.read();
 }
 
+// Both ways of signing in: a number from beginSignIn() first, giveUpSignIn()
+// with it when it took too long. stopSignIns() ends every attempt.
+export const beginSignIn = takeOver.begin;
+export const giveUpSignIn = takeOver.giveUp;
+export const stopSignIns = takeOver.stop;
+
 // A new sign-in. Waits for a sign-out that is still running, 10 seconds at
 // most.
-export async function signInWithEmail(email: string, password: string) {
-  takeOver.stop();
-  const mark = takeOver.mark();
+export async function signInWithEmail(attempt: number, email: string, password: string) {
   await sessionStore.signOutFinished();
   return takeOver.run(
-    mark,
+    attempt,
     () => supabase.auth.signInWithPassword({ email, password }),
     SIGN_IN_LIMIT_MS,
   );
 }
-
-// A sign-in took too long and the carer was told so: a late answer stores
-// nothing any more.
-export const giveUpSignIn = takeOver.stop;
 
 // Waits for a sign-out that is still running, 10 seconds at most.
 export const signOutFinished = sessionStore.signOutFinished;
@@ -140,8 +140,11 @@ export const signOutFinished = sessionStore.signOutFinished;
 // For "Sign in again": a sign-in in memory only, beside the app's own. Nothing
 // stored on the phone changes until takeOver() is called, so we can first see
 // who it is.
-export async function signInElsewhere(email: string, password: string): Promise<OtherSignIn> {
-  const mark = takeOver.mark();
+export async function signInElsewhere(
+  attempt: number,
+  email: string,
+  password: string,
+): Promise<OtherSignIn> {
   const other = createClient(supabaseUrl, supabaseKey, {
     auth: {
       storageKey: `${sessionKey}-again`,
@@ -159,7 +162,7 @@ export async function signInElsewhere(email: string, password: string): Promise<
       if (!session) return new Error('No session');
       // Stored by the library, in the same place as always.
       const { access_token, refresh_token } = session;
-      const taken = await takeOver.run(mark, () =>
+      const taken = await takeOver.run(attempt, () =>
         supabase.auth.setSession({ access_token, refresh_token }),
       );
       return taken.error;

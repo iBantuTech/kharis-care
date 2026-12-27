@@ -161,6 +161,8 @@ Results on 2026-12-12: every step passed. Upload after reconnecting took about 8
 - **A removal that fails.** The app says that sign-out did not work and goes on; the carer can try again. Nothing is lost. What happens on the server depends on the sign-in on the phone. Still valid and online: the library ends the session on the server, so the app goes on until the token expires (1 hour at most), and then the carer must sign in again. Expired, or about to expire: the server is not asked, so the session stays open there.
 - **A sign-in that took longer than 30 seconds stores nothing**, also when the server answers later. The carer signs in again.
 - **A refusal is not remembered when the phone cannot delete the session.** The app shows the sign-in screen, but after a restart without signal it can open again with the same carer's own visits, until it is online. That is no more than the first limit above allows.
+- **A new sign-in can be lost in the moment it is saved.** If the server's refusal of the old sign-in arrives while "Sign in again" is writing the new one, the new one is removed too. The carer signs in once more. Nothing else is lost.
+- **A piece of the session that cannot be deleted at sign-out** stays in the secure storage until the next sign-in or sign-out. The app still says signed out: without the count nobody can use it.
 - **An older build cannot read the new session format** and signs the carer out. Pieces of the session can then stay in the secure storage until a build from Task 14b or later signs out. Sign out before you install an older build.
 - **After a failed renewal the library waits 60 seconds, by the phone's clock.** If the clock is moved back in that time, the wait is longer.
 - **Coming back can take up to about a minute.**

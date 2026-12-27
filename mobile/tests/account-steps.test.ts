@@ -3,7 +3,7 @@
 // A pretend phone, fake data only.
 
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 
 import { createClient } from '@supabase/supabase-js';
 
@@ -45,8 +45,9 @@ describe('sign in', () => {
   function screen(signIn: () => Promise<Reply>) {
     const s = { there: true, told: [] as string[], gaveUp: 0, result: 'waiting' as string };
     const run = createSignIn({
+      begin: () => 7,
       signIn,
-      giveUp: () => void s.gaveUp++,
+      giveUp: (attempt) => void (s.gaveUp += attempt === 7 ? 1 : 100),
       stillSignInScreen: () => s.there,
       signedIn: (userId) => s.told.push(userId),
     });
@@ -113,15 +114,15 @@ describe('making the new sign-in the app\'s own', () => {
   function server() {
     let answer = () => {};
     const send = (() =>
-      new Promise((resolve) => (answer = () => resolve({ ok: true })))) as unknown as typeof fetch;
+      new Promise((resolve) => (answer = () => resolve(Response.json({ ok: true }))))) as unknown as typeof fetch;
     return { takeOver: createTakeOver(send), answer: () => answer() };
   }
 
   test('an answer in time is passed on', async () => {
     const { takeOver, answer } = server();
-    const work = takeOver.run(takeOver.mark(), () => takeOver.fetch(USER));
+    const work = takeOver.run(takeOver.begin(), () => takeOver.fetch(USER));
     answer();
-    assert.deepEqual(await work, { ok: true });
+    assert.deepEqual(await (await work).json(), { ok: true });
   });
 
   test('after a sign-out, or 15 seconds: the answer never arrives, nor does a retry', async (t) => {
@@ -129,7 +130,7 @@ describe('making the new sign-in the app\'s own', () => {
     for (const url of [USER, RENEW, PASSWORD]) {
       for (const stop of ['sign-out', 'time']) {
         const { takeOver, answer } = server();
-        const work = takeOver.run(takeOver.mark(), async () => {
+        const work = takeOver.run(takeOver.begin(), async () => {
           await assert.rejects(takeOver.fetch(url));
           await assert.rejects(takeOver.fetch(url));
           return 'nothing stored';
@@ -144,15 +145,15 @@ describe('making the new sign-in the app\'s own', () => {
 
   test('a sign-out between the sign-in and the hand-over: it does not start', async () => {
     const { takeOver } = server();
-    const mark = takeOver.mark();
+    const attempt = takeOver.begin();
     takeOver.stop();
-    await assert.rejects(takeOver.run(mark, async () => assert.fail('started')), /Stopped/);
+    await assert.rejects(takeOver.run(attempt, async () => assert.fail('started')), /Stopped/);
   });
 
   test('other requests, and everything afterwards, are left alone', async () => {
     const { takeOver, answer } = server();
     takeOver.stop(); // Nothing is under way: does nothing.
-    const work = takeOver.run(takeOver.mark(), async () => {
+    const work = takeOver.run(takeOver.begin(), async () => {
       takeOver.stop();
       const other = takeOver.fetch('https://x.test.local/rest/v1/memberships');
       answer();
@@ -161,28 +162,32 @@ describe('making the new sign-in the app\'s own', () => {
     await work;
     const later = takeOver.fetch(USER);
     answer();
-    assert.deepEqual(await later, { ok: true });
+    assert.deepEqual(await (await later).json(), { ok: true });
   });
 
-  // With the real library and the real store (CodeRabbit, 2026-12-26).
-  test('a sign-in answered too late never replaces the next person\'s', async (t) => {
+  test('the headers come but the body hangs: it can be stopped, and the next one works', async () => {
+    let hangs = true;
+    const takeOver = createTakeOver((async () =>
+      hangs ? new Response(new ReadableStream()) : Response.json({ ok: true })) as typeof fetch);
+    const first = takeOver.run(takeOver.begin(), () => takeOver.fetch(PASSWORD));
+    await settle();
+    takeOver.stop();
+    await assert.rejects(first, /Stopped/);
+    hangs = false;
+    const next = await takeOver.run(takeOver.begin(), () => takeOver.fetch(PASSWORD));
+    assert.deepEqual(await next.json(), { ok: true });
+  });
+
+  // The real library, the real store and both ways of signing in, as in
+  // supabase.ts (CodeRabbit, 2026-12-26). answers: by the start of the email.
+  function realPhone(t: TestContext, answers: Record<string, () => Promise<Response>>) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
-    const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const expires_at = Math.floor(Date.now() / 1000) + 3_600;
-    const reply = (id: string) =>
-      Response.json({
-        access_token: `${part({ alg: 'HS256', typ: 'JWT' })}.${part({ sub: id, exp: expires_at })}.ZmFrZQ`,
-        refresh_token: 'fake',
-        token_type: 'bearer',
-        expires_in: 3_600,
-        expires_at,
-        user: { id },
-      });
-    let answerA = () => {};
-    const takeOver = createTakeOver(((_: unknown, init: RequestInit) =>
-      String(init.body).includes('a@test.local')
-        ? new Promise((resolve) => (answerA = () => resolve(reply('a'))))
-        : Promise.resolve(reply('b'))) as typeof fetch);
+    const send = ((_: unknown, init?: RequestInit) => {
+      const name = /"email":"(\w+)@/.exec(String(init?.body))?.[1];
+      // No email: the library asks whose token it is, at the take-over.
+      return name ? answers[name]() : answers.user();
+    }) as typeof fetch;
+    const takeOver = createTakeOver(send);
     const kept = new Map<string, string>();
     const store = createSessionStore(
       {
@@ -192,52 +197,161 @@ describe('making the new sign-in the app\'s own', () => {
       },
       'k',
     );
-    const supabase = createClient('https://project.supabase.test', 'sb_publishable_fake', {
-      auth: {
-        storage: store.storage,
-        storageKey: 'k',
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-      },
-      global: { fetch: takeOver.fetch },
-    });
-    const signedIn: (string | undefined)[] = [];
+    const client = (auth: object, fetch: typeof send) =>
+      createClient('https://project.supabase.test', 'sb_publishable_fake', {
+        auth: { autoRefreshToken: false, detectSessionInUrl: false, ...auth },
+        global: { fetch },
+      });
+    const supabase = client({ storage: store.storage, storageKey: 'k' }, takeOver.fetch);
+    const p = { signedIn: [] as (string | undefined)[], results: {} as Record<string, string> };
     supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_IN') signedIn.push(session?.user.id);
+      if (event === 'SIGNED_IN') p.signedIn.push(session?.user.id);
     });
     const signIn = createSignIn({
-      signIn: (email, password) =>
+      begin: takeOver.begin,
+      signIn: (attempt, email, password) =>
         takeOver.run(
-          takeOver.mark(),
+          attempt,
           async () => {
             const { data, error } = await supabase.auth.signInWithPassword({ email, password });
             return { userId: data.user?.id ?? null, error };
           },
           SIGN_IN_LIMIT_MS,
         ),
-      giveUp: takeOver.stop,
+      giveUp: takeOver.giveUp,
       stillSignInScreen: () => false,
       signedIn: () => assert.fail('told twice'),
     });
-    const results: Record<string, string> = {};
-    const tap = (email: string) =>
-      void signIn(email, 'fake').then((result) => (results[email] = result));
+    const signInAgain = createSignInAgain({
+      signOutFinished: async () => {},
+      begin: takeOver.begin,
+      signInElsewhere: async (attempt, email, password) => {
+        const other = client({ storageKey: 'again', persistSession: false }, send);
+        const { data, error } = await other.auth.signInWithPassword({ email, password });
+        const session = data.session!;
+        return {
+          userId: session.user.id,
+          error,
+          takeOver: async () =>
+            (await takeOver.run(attempt, () => supabase.auth.setSession(session))).error,
+          drop: () => {},
+        };
+      },
+      giveUp: takeOver.giveUp,
+      readStoredSignIn: async () => ({ kind: 'unreadable' }),
+      sessionReplaced: () => {},
+    });
+    return {
+      p,
+      takeOver,
+      // The name is the email and the user id. The result comes in p.results.
+      signIn: (name: string) =>
+        void signIn(`${name}@test.local`, 'fake').then((r) => (p.results[name] = r)),
+      signInAgain: (name: string, key = `${name} again`) =>
+        void signInAgain(name, `${name}@test.local`, 'fake').then((r) => (p.results[key] = r)),
+      storedUser: async () => {
+        const stored = await store.read();
+        return stored.kind === 'found' ? stored.userId : stored.kind;
+      },
+      async wait(seconds: number) {
+        await settle();
+        t.mock.timers.tick(seconds * 1_000);
+        await settle();
+      },
+    };
+  }
 
-    tap('a@test.local');
-    await settle();
-    t.mock.timers.tick(SIGN_IN_LIMIT_MS);
-    await settle();
-    assert.equal(results['a@test.local'], 'no_connection');
-    tap('b@test.local');
-    await settle();
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const session = (id: string) => {
+    const expires_at = Math.floor(Date.now() / 1000) + 3_600;
+    const token = [{ alg: 'HS256', typ: 'JWT' }, { sub: id, exp: expires_at }].map(part).join('.');
+    return {
+      access_token: `${token}.ZmFrZQ`,
+      refresh_token: 'fake',
+      token_type: 'bearer',
+      expires_in: 3_600,
+      expires_at,
+      user: { id },
+    };
+  };
+  const now = (id: string) => async () => Response.json(session(id));
+  // An answer that waits until it is given.
+  function later(reply: () => Response) {
+    let give = () => {};
+    return {
+      ask: () => new Promise<Response>((resolve) => (give = () => resolve(reply()))),
+      give: () => give(),
+    };
+  }
+
+  test('a sign-in answered too late never replaces the next person\'s', async (t) => {
+    const slow = later(() => Response.json(session('a')));
+    const { p, signIn, storedUser, wait } = realPhone(t, { a: slow.ask, b: now('b') });
+    signIn('a');
+    await wait(30);
+    assert.deepEqual(p.results, { a: 'no_connection' });
+    signIn('b');
+    await wait(0);
     // No problem reported for B, and B is signed in.
-    assert.equal(results['b@test.local'], undefined);
-    assert.deepEqual(signedIn, ['b']);
-    answerA();
-    await settle();
-    const stored = await store.read();
-    assert.equal(stored.kind === 'found' && stored.userId, 'b');
-    assert.deepEqual(signedIn, ['b']);
+    assert.deepEqual(p.results, { a: 'no_connection' });
+    assert.deepEqual(p.signedIn, ['b']);
+    slow.give();
+    await wait(0);
+    assert.equal(await storedUser(), 'b');
+    assert.deepEqual(p.signedIn, ['b']);
+  });
+
+  test('half an answer, then the time limit: the next sign-in works without a restart', async (t) => {
+    let half = true;
+    const a = async () =>
+      half
+        ? new Response(new ReadableStream({ start: (c) => c.enqueue(Buffer.from('{"acc')) }))
+        : Response.json(session('a'));
+    const { p, signIn, storedUser, wait } = realPhone(t, { a, b: now('b') });
+    signIn('a');
+    await wait(30);
+    assert.deepEqual(p.results, { a: 'no_connection' });
+    assert.equal(await storedUser(), 'none');
+    half = false;
+    signIn('a');
+    await wait(0);
+    assert.equal(await storedUser(), 'a');
+    signIn('b');
+    await wait(0);
+    assert.deepEqual(p.signedIn, ['a', 'b']);
+  });
+
+  test('an old "Sign in again" does not stop a sign-in on the normal screen', async (t) => {
+    const b = later(() => Response.json(session('b')));
+    const { p, takeOver, signIn, signInAgain, storedUser, wait } = realPhone(t, { a: never, b: b.ask });
+    signInAgain('a');
+    await wait(15);
+    takeOver.stop(); // The app signs the carer out.
+    signIn('b');
+    await wait(15);
+    assert.deepEqual(p.results, { 'a again': 'no_connection' });
+    b.give();
+    await wait(0);
+    assert.equal(await storedUser(), 'b');
+    assert.deepEqual(p.results, { 'a again': 'no_connection' });
+  });
+
+  test('an old attempt stores nothing, also when it was already taking over', async (t) => {
+    const user = later(() => Response.json({ id: 'a' }));
+    const first = later(() => Response.json(session('a')));
+    const a = [first.ask, never];
+    const { p, signInAgain, storedUser, wait } = realPhone(t, { a: () => a.shift()!(), user: user.ask });
+    signInAgain('a', 'first');
+    await wait(20);
+    first.give(); // Taking over from here, until its 15 seconds end at 35.
+    await wait(1);
+    signInAgain('a', 'second');
+    await wait(10); // 31 seconds.
+    user.give();
+    await wait(0);
+    assert.equal(await storedUser(), 'none');
+    assert.deepEqual(p.signedIn, []);
+    assert.notEqual(p.results.first, 'done');
   });
 });
 
@@ -270,7 +384,9 @@ describe('sign in again', () => {
           drop: () => calls.push('drop'),
         };
       },
-      giveUp: () => {
+      begin: () => 7,
+      giveUp: (attempt) => {
+        assert.equal(attempt, 7);
         calls.push('give up');
         p.stopTakeOver();
       },

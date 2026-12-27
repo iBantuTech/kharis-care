@@ -59,7 +59,7 @@ export type FlowParts = {
   stopConnection: () => void;
   signOutOnThisPhone: () => Promise<boolean>;
   // A "Sign in again" under way may store nothing any more.
-  giveUpSignIn: () => void;
+  stopSignIns: () => void;
   // For error reports: ids only. null: nobody.
   setReportIdentity: (identity: Identity | null) => void;
 };
@@ -279,7 +279,7 @@ export function createSignInFlow(parts: FlowParts): SignInFlow {
     if (userId === null || signOutChosen()) return;
     // First: a new session stored after this read would be removed as if it
     // were the refused one.
-    parts.giveUpSignIn();
+    parts.stopSignIns();
     const stored = await parts.readStoredSignIn();
     if (stored.kind === 'found' && stored.expiresAt - Date.now() >= EXPIRY_MARGIN_MS) {
       // "Sign in again" has stored a new session meanwhile.
