@@ -160,7 +160,7 @@ The deactivation, the decisions and the reactivation were run in the SQL editor 
 - **Rejected note text stays in the phone's storage while the carer is signed out.** On the data-protection list, to settle before real data.
 - **A full shelf makes notes wait.** With 100 held notes for one author, the next note that would be held is retried, and the notes behind it wait too.
 
-- **A stuck sign-in token can still delay the sign-out of a deactivated carer.** The 30-second limit covers the sending, the wait for a token included. But if the token is expiring at that very moment and its renewal never answers, Supabase's own sign-out waits for it too, and the opening screen stays longer. No note is lost. Belongs with the token work (item 2 in [sync-tests.md](sync-tests.md), section 10).
+- **A stuck sign-in token can no longer delay a forced sign-out for long:** solved in Task 14b. Removing the sign-in takes 10 seconds at most. Before that, sending the waiting notes can take up to 30 seconds (section 5).
 - **Going back to an app version from before Task 13b is not safe while a note is marked "could not be sent".** The old version does not know about these copies: it would allow sign-out and never show them. First check on the current version that no note is waiting or could not be sent.
 
 **Not tested on the phone:** `access_changed` and `agency_contained`. They use the same path as `author_not_active`. The race behind `access_changed` needs the planned two-connection script.

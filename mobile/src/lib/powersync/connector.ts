@@ -17,6 +17,10 @@
 //   the queue. If the app dies in
 //   between, it is sent again and the copy is simply written again.
 //
+// Before each record the connection keeper is asked whether the session may be
+// asked for now, and each record gets 30 seconds (Task 14b). "Not now" and "too
+// long" are temporary problems: the record stays in the queue, never refused.
+//
 // Never log a token, a session, a server message, a note's text, a task's
 // label, a visit or a location here: the result, the error code, the HTTP status and the error
 // type only. See mobile/docs/held-notes.md and mobile/docs/visit-screens.md.
@@ -108,14 +112,55 @@ export function devWatchLostAnswer(listener: (state: DevLostAnswerState) => void
   };
 }
 
+// --- The session, and the time limit (Task 14b) ------------------------------
+
+// The longest one record may take, its session included. Without a limit, a
+// request cut off by a lost signal would hold up every record behind it, and
+// sign-out too: PowerSync waits for the upload before it disconnects.
+const LIMIT_MS = 30_000;
+
+// May the session be asked for now? connection.ts gives the real question.
+// Until then: not now.
+let maySessionBeAsked: () => Promise<boolean> = async () => false;
+
+export function setSessionQuestion(question: () => Promise<boolean>): void {
+  maySessionBeAsked = question;
+}
+
+// Throws when it is not the time to ask: PowerSync then tries again later.
+async function askForSession(signal: AbortSignal) {
+  if (!(await untilAborted(maySessionBeAsked(), signal))) {
+    throw new Error('Not now: the sign-in must be renewed first');
+  }
+  return untilAborted(supabase.auth.getSession(), signal);
+}
+
+// Runs the work with its own signal, which stops after LIMIT_MS or as soon as
+// the caller's own signal does.
+async function withLimit<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  callersSignal?: AbortSignal,
+): Promise<T> {
+  const limit = new AbortController();
+  const stop = () => limit.abort();
+  const timer = setTimeout(stop, LIMIT_MS);
+  if (callersSignal?.aborted) stop();
+  else callersSignal?.addEventListener('abort', stop);
+  try {
+    return await work(limit.signal);
+  } finally {
+    clearTimeout(timer);
+    callersSignal?.removeEventListener('abort', stop);
+  }
+}
+
 // Waits for the work, but no longer than the signal allows. Needed because
 // waiting for a new sign-in token cannot be cancelled. A request that gets
 // its token later is not sent: its signal is already aborted.
-async function untilAborted<T>(work: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return work;
+async function untilAborted<T>(work: PromiseLike<T>, signal: AbortSignal): Promise<T> {
   let stop = () => {};
   const aborted = new Promise<never>((_, reject) => {
-    stop = () => reject(new Error('upload stopped: time limit'));
+    stop = () => reject(new Error('Stopped: time limit, or sync is stopping'));
     if (signal.aborted) stop();
     else signal.addEventListener('abort', stop);
   });
@@ -361,7 +406,7 @@ type UploadOutcome = 'stored' | 'duplicate' | 'rejected';
 async function uploadEntry(
   database: CommonPowerSyncDatabase,
   entry: CrudEntry,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<UploadOutcome> {
   const kind = RECORD_KINDS[entry.table];
   if (!kind || entry.op !== UpdateType.PUT) {
@@ -371,15 +416,19 @@ async function uploadEntry(
     return 'rejected';
   }
 
-  // Whose record it is, for the rejected copy. Read before sending, so a
-  // refused record can always be kept.
-  const { data: auth } = await untilAborted(supabase.auth.getSession(), signal);
-  const userId = auth.session?.user.id;
-  if (!userId) throw new Error(`${entry.table} upload will retry: no session`);
-
-  const request = kind.send(entry);
-  // Cancelled at the time limit: this throws, and the record stays queued.
-  const response = await untilAborted(signal ? request.abortSignal(signal) : request, signal);
+  // Cut off at the time limit: this throws, and the record stays queued. If the
+  // server had it already, sending it again is harmless.
+  const { userId, response } = await withLimit(async (limit) => {
+    // Whose record it is, for the rejected copy. Read before sending, so a
+    // refused record can always be kept.
+    const { data: auth } = await askForSession(limit);
+    const user = auth.session?.user.id;
+    if (!user) throw new Error(`${entry.table} upload will retry: no session`);
+    return {
+      userId: user,
+      response: await untilAborted(kind.send(entry).abortSignal(limit), limit),
+    };
+  }, signal);
   const result = classifyUpload(response);
   const problem = describeProblem(response.error, response.status);
 
@@ -410,8 +459,28 @@ async function uploadEntry(
 }
 
 export class SupabaseConnector implements PowerSyncBackendConnector {
-  async fetchCredentials(): Promise<PowerSyncCredentials | null> {
-    const { data, error } = await supabase.auth.getSession();
+  // Stops the uploads PowerSync starts. db.disconnect() waits until uploadData()
+  // has ended, and PowerSync gives it no signal of its own.
+  private uploads = new AbortController();
+
+  // Cuts off the record being sent and starts no further one. Everything not
+  // finished stays in the queue. A record whose answer has arrived is still
+  // finished. sendWaitingRecords() is not stopped by this.
+  stopUploads(): void {
+    this.uploads.abort();
+  }
+
+  // Before connecting. Only when stopped: a running upload keeps its signal,
+  // so stopUploads() still reaches it.
+  allowUploads(): void {
+    if (this.uploads.signal.aborted) this.uploads = new AbortController();
+  }
+
+  // signal: PowerSync stops with it when it disconnects.
+  async fetchCredentials(signal?: AbortSignal): Promise<PowerSyncCredentials | null> {
+    // "Not now" and "too long" throw: temporary, PowerSync tries again. null
+    // would mean "not signed in".
+    const { data, error } = await withLimit(askForSession, signal);
     if (error) {
       // Temporary (for example offline): PowerSync tries again later.
       throw new Error(`Could not read the session: ${describeProblem(error, error.status)}`);
@@ -427,8 +496,13 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
   }
 
   // PowerSync calls this without a signal. sendWaitingRecords() passes one, to
-  // stop after its time limit; records not sent by then stay in the queue.
-  async uploadData(database: CommonPowerSyncDatabase, signal?: AbortSignal): Promise<void> {
+  // stop after its time limit for all records together; records not sent by then
+  // stay in the queue. The signal is taken once, at the start: a later
+  // allowUploads() never revives an upload that was stopped.
+  async uploadData(
+    database: CommonPowerSyncDatabase,
+    signal: AbortSignal = this.uploads.signal,
+  ): Promise<void> {
     let transaction = await database.getNextCrudTransaction();
     while (transaction) {
       let allStored = true;
@@ -436,7 +510,7 @@ export class SupabaseConnector implements PowerSyncBackendConnector {
         // Throws on a temporary problem: the whole transaction stays queued
         // and is retried. Entries that already got through come back as
         // "duplicate" or "already_held" on the retry, so nothing doubles.
-        if (signal?.aborted) throw new Error('upload stopped: time limit');
+        if (signal.aborted) throw new Error('Stopped: time limit, or sync is stopping');
         const outcome = await uploadEntry(database, entry, signal);
         if (outcome !== 'stored') allStored = false;
       }

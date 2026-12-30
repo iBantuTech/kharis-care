@@ -5,23 +5,23 @@
 // - rejected records the server holds do not block it;
 // - a note being typed (a draft) never blocks it, but the user is asked
 //   before it is deleted (Task 18c, the owner's decision, 2026-12-22).
+// The questions and the steps are in use-sign-out.ts.
+// Since Task 14b it also says when there is no connection, and offers "Sign in
+// again" when the sign-in could not be renewed. The visits stay open behind it.
 // Nothing here is logged.
 
 import { useQuery, useStatus } from '@powersync/react-native';
 import { useEffect, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 
+import { useConnectionState } from '@/lib/connection';
 import type { Identity } from '@/lib/identity';
-import {
-  draftCount,
-  prepareSignOut,
-  startSync,
-  waitingUploadCount,
-} from '@/lib/powersync/database';
-import { supabase } from '@/lib/supabase';
+import { waitingUploadCount } from '@/lib/powersync/database';
 import { clockTime } from '@/lib/visits/format';
 
+import { SignInAgain } from './sign-in-again';
 import { Button, layout, Notice, useColors } from './ui';
+import { useSignOut } from './use-sign-out';
 
 // Changes whenever a record is added, arrives, or is rejected.
 const COUNTS_SQL = `
@@ -69,9 +69,17 @@ function useSyncCounts(identity: Identity | null) {
 export function SyncStatus({ identity }: { identity: Identity | null }) {
   const colors = useColors();
   const { status, waiting, rejected } = useSyncCounts(identity);
+  const signInState = useConnectionState();
+  const [signingIn, setSigningIn] = useState(false);
 
   // Offline is a normal state, not an error.
-  const connection = status.connected ? 'Online' : status.connecting ? 'Connecting…' : 'Offline';
+  const connection = status.connected
+    ? 'Online'
+    : signInState === 'no_connection'
+      ? 'No connection. Your work is saved on this phone'
+      : status.connecting
+        ? 'Connecting…'
+        : 'Offline';
   const uploads =
     waiting === null
       ? 'Checking uploads…'
@@ -83,17 +91,28 @@ export function SyncStatus({ identity }: { identity: Identity | null }) {
     : 'Not synced yet';
 
   return (
-    <View style={[layout.box, { borderColor: colors.border }]}>
-      <Text style={[layout.small, { color: colors.text }]}>
-        {connection}. {uploads}.
-      </Text>
-      {rejected > 0 ? (
-        <Text style={[layout.small, { color: colors.text }]}>
-          {records(rejected)} rejected. Not lost: the reason is shown with each one.
-        </Text>
+    <>
+      {identity && signInState === 'not_renewed' ? (
+        <Notice
+          text="We could not renew your sign-in. Your work is saved on this phone."
+          action={{ label: 'Sign in again', onPress: () => setSigningIn(true) }}
+        />
       ) : null}
-      <Text style={[layout.small, { color: colors.muted }]}>{lastSync}</Text>
-    </View>
+      {identity && signingIn ? (
+        <SignInAgain userId={identity.userId} onClose={() => setSigningIn(false)} />
+      ) : null}
+      <View style={[layout.box, { borderColor: colors.border }]}>
+        <Text style={[layout.small, { color: colors.text }]}>
+          {connection}. {uploads}.
+        </Text>
+        {rejected > 0 ? (
+          <Text style={[layout.small, { color: colors.text }]}>
+            {records(rejected)} rejected. Not lost: the reason is shown with each one.
+          </Text>
+        ) : null}
+        <Text style={[layout.small, { color: colors.muted }]}>{lastSync}</Text>
+      </View>
+    </>
   );
 }
 
@@ -103,61 +122,7 @@ const NOT_SENT_BLOCKS_SIGN_OUT =
 
 export function SignOut({ identity }: { identity: Identity | null }) {
   const { waiting, notSent } = useSyncCounts(identity);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-
-  // Asks first when a note is being typed that was never saved.
-  async function signOut() {
-    if (busy) return;
-    setProblem(null);
-    const drafts = await draftCount().catch(() => 0);
-    if (drafts === 0) return void doSignOut(false);
-    Alert.alert(
-      'Sign out',
-      drafts === 1
-        ? 'You have a note you have not saved. Delete it and sign out?'
-        : `You have ${drafts} notes you have not saved. Delete them and sign out?`,
-      [
-        { text: 'Go back', style: 'cancel' },
-        { text: 'Delete and sign out', style: 'destructive', onPress: () => void doSignOut(true) },
-      ],
-    );
-  }
-
-  // discardDrafts: the user chose "Delete and sign out".
-  async function doSignOut(discardDrafts: boolean) {
-    if (busy) return;
-    setBusy(true);
-    setProblem(null);
-    // True unless we stopped because records are waiting (then saving is
-    // already possible again).
-    let attempted = true;
-    try {
-      // Stops new records, lets any save in progress finish, then counts what
-      // exists only on this phone, so nothing can slip in between.
-      if ((await prepareSignOut({ discardDrafts })) > 0) {
-        attempted = false;
-        setProblem('You cannot sign out yet. Something is still only on this phone.');
-        return;
-      }
-      // This phone only. Works offline.
-      await supabase.auth.signOut({ scope: 'local' });
-    } catch {
-      // Handled below.
-    } finally {
-      // Normally the session is gone now and _layout.tsx clears the phone. If
-      // it is still there, signing out did not happen: reconnect, which also
-      // allows saving again, and say so.
-      if (attempted) {
-        const { data } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-        if (data.session) {
-          await startSync().catch(() => {});
-          setProblem('Sign-out did not work. Please try again.');
-        }
-      }
-      setBusy(false);
-    }
-  }
+  const { busy, problem, signOut } = useSignOut();
 
   return (
     <>

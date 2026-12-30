@@ -8,7 +8,7 @@ import { useQuery, useStatus } from '@powersync/react-native';
 import { useEffect, useMemo, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { getCachedIdentity, type Identity } from '@/lib/identity';
+import { type Identity, readSavedIdentity } from '@/lib/identity';
 import {
   keepLastSeenNearFor,
   removeAcceptedCopies,
@@ -31,10 +31,27 @@ import {
 
 // --- Small hooks -------------------------------------------------------------------
 
+// A slow secure store can miss the time limit: then it is read again.
+const READ_AGAIN_MS = 2_000;
+
+// Starts empty for every person: the screens close at each sign-out, and what
+// an old read finds after that is not used.
 export function useIdentity(): Identity | null {
   const [identity, setIdentity] = useState<Identity | null>(null);
   useEffect(() => {
-    getCachedIdentity().then(setIdentity, () => {});
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      const saved = await readSavedIdentity();
+      if (stopped) return;
+      if (saved.kind === 'found') setIdentity(saved.identity);
+      else if (saved.kind === 'unreadable') timer = setTimeout(() => void read(), READ_AGAIN_MS);
+    };
+    void read();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, []);
   return identity;
 }
