@@ -257,7 +257,7 @@ Rules, statuses, who can do what and the erasure procedure are in [clients.md](c
 ### Protection
 
 - No policy and no rights for signed-in users or `anon`: nobody reads the table through the API. `clients_read` was dropped in M41; managers use the functions in section 13.
-- Grants: `authenticated` may only select (column grants). `anon` has nothing. `service_role` keeps select, insert and update but cannot delete or truncate (the user's decision, 2026-12-10), so a client is deleted only through `erase_client`.
+- Grants: `authenticated` has nothing (since M41). `anon` has nothing. `service_role` keeps select, insert and update but cannot delete or truncate (the user's decision, 2026-12-10), so a client is deleted only through `erase_client`.
 - **Never published** (`sync_guard_test.sql` S07): PowerSync's first copy of a table reads every column. The 11 columns a phone may receive are copied to `carer_client_details` (M25, section 10). Carers still have no API read of `clients`. See [visits.md](visits.md).
 
 ### Helper (schema `private`)
@@ -580,7 +580,7 @@ All hold on every path, `postgres` included, and none blocks `drop table`. The o
 - `visit_tasks_read` (policy, narrowed in M41): any active member, the tasks of the visits assigned to them.
 - `visit_task_results_read` (policy, narrowed in M41): any active member, only the answers they wrote.
 - Deactivated members, other agencies, platform staff and `anon` see nothing.
-- Grants: `authenticated` may only select (column grants). `anon` has nothing. `service_role` may only select.
+- Grants: `authenticated` may only select on `visit_tasks` and `visit_task_results` (column grants), and has nothing on `client_tasks` (since M41). `anon` has nothing. `service_role` may only select.
 
 ### Helpers (schema `private`, not callable from the API)
 
