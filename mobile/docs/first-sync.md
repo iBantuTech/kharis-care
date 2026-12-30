@@ -140,7 +140,7 @@ Results on 2026-12-12: every step passed. Upload after reconnecting took about 8
 
 **Signing out.** Without a connection the app first warns: "You need the internet to sign in again." Removing the sign-in then takes 10 seconds at most.
 
-**The rule for a damaged or missing identity copy.** A missing copy does not prove that the phone is empty: Android deletes a value it cannot decrypt. So the records say whose they are. If they belong to the person signing in, everything stays. If not, they are cleared, but only when nothing would be lost. Otherwise the person is refused.
+**The rule for a damaged or missing identity copy.** A missing copy does not prove that the phone is empty: Android deletes a value it cannot decrypt. So the records say whose they are. If they belong to the person signing in, everything stays. If not, the server must first confirm the new person. Then the other person's data is cleared, but never a record that has not reached the server: if there is one, nothing is cleared and the new person is refused. What is cleared includes the other person's unsaved drafts and the phone's copies of records the server holds. One known gap: a note the server holds without its words (unknown visit) can have its only words in that copy (Task 18e).
 
 **The files** (in `src/lib/`)
 
@@ -156,10 +156,11 @@ Results on 2026-12-12: every step passed. Upload after reconnecting took about 8
 
 **Known limits**
 
+- **Proven on one phone only so far:** the S9, development build, and four tests are still open there (O8, O11, O12, O14). The release build and the Huawei are WAITING: [sync-tests.md](sync-tests.md), section 12.
 - **No time limit offline, for now** (owner's decision, Dec 2026). Someone who finds the phone, or a carer deactivated while offline, can read what is already on it until it connects. The app lock, the encrypted database and the remote wipe must come before real data. On the data-protection adviser list.
 - **An offline sign-out leaves that session open on the server.** The phone cannot tell the server. The session is gone from the phone.
 - **A removal that fails.** The app says that sign-out did not work and goes on; the carer can try again. Nothing is lost. What happens on the server depends on the sign-in on the phone. Still valid and online: the library ends the session on the server, so the app goes on until the token expires (1 hour at most), and then the carer must sign in again. Expired, or about to expire: the server is not asked, so the session stays open there.
-- **A sign-in that took longer than 30 seconds stores nothing**, also when the server answers later. The carer signs in again.
+- **A sign-in whose answer takes longer than 30 seconds stores nothing**, also when the server answers later. The carer signs in again. If the answer came just in time and the phone is still saving it at 30 seconds, the app can say "no connection" and the sign-in still works a moment later. It is the person who typed that password. Only if saving hangs for a long time could that be someone who has already handed the phone on.
 - **A refusal is not remembered when the phone cannot delete the session.** The app shows the sign-in screen, but after a restart without signal it can open again with the same carer's own visits, until it is online. That is no more than the first limit above allows.
 - **A new sign-in can be lost in the moment it is saved.** If the server's refusal of the old sign-in arrives while "Sign in again" is writing the new one, the new one is removed too. The carer signs in once more. Nothing else is lost.
 - **A piece of the session that cannot be deleted at sign-out** stays in the secure storage until the next sign-in or sign-out. The app still says signed out: without the count nobody can use it.
