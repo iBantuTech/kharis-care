@@ -4,7 +4,7 @@ Status: designed by the user and the planner on 2026-12-10 (Task 5). Do not chan
 
 ## Purpose
 
-A permanent, tamper-resistant record of who did what to whom, and when. Each event is written by the same function that makes the change, in the same transaction, so a change that fails or is refused leaves no event.
+A permanent, tamper-resistant record of who did what to whom, and when, and of which manager looked at which client's data. Each event is written by the same function that makes the change or gives the data, in the same transaction, so a call that fails or is refused leaves no event.
 
 The table is `public.audit_events` (migration 9). The functions that write to it were wired up in migration 10.
 
@@ -14,7 +14,7 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 - **No API writes.** Signed-in users may only read. Nobody can insert, update or delete through the API, the service role included (it may read). Rows are written only by `private.record_audit`, which no API role can call.
 - **Immutable on every path.** Update, delete and truncate all fail with "Audit events cannot be changed or deleted", for `postgres` and the privileged path too.
 - **Refused or failed attempts are not recorded.** They roll back with the failed call.
-- **Looking is not recorded.** An event is written when somebody changes something, not when they read it (decided by the user on 2026-12-21).
+- **Managers' views of client and care data are recorded** (since migrations 39 to 41; decided by the user on 2026-12-21, Spec 7.2). A coordinator or above reads it only through functions that write one event for each view: no event, no data. The event says who looked, at what and when, never what they saw. Not recorded: people reading their own rows, phone copies, operators' reads, and data that is not about clients or care (staff profiles, this log). See [manager-reads.md](manager-reads.md).
 - **Kept forever in v1.** No retention or deletion job.
 - **Source.** `app` means a signed-in person did it, and the actor is recorded. `operator` means the service role or SQL editor did it (no actor). `system` is reserved for later automatic jobs (no actor).
 - **Size.** `details` is a JSON object of at most 2,048 bytes.
@@ -61,11 +61,19 @@ The table is `public.audit_events` (migration 9). The functions that write to it
 | `client_task.retired` | app | client_task | `client` (client id), `area` (code), `visits` (number of open visits it was withdrawn from) | `retire_client_task` |
 | `visit_task.added` | app | visit_task | `visit` (visit id), `area` (code). Never the label. | `add_visit_task` |
 | `visit_task.withdrawn` | app | visit_task | `visit` (visit id), `area` (code) | `withdraw_visit_task` |
+| `client.viewed` | app | client | none | `read_client` |
+| `visit.viewed` | app | client (the visit's) | `visit` (visit id) | `read_visit` |
+| `held_record.viewed` | app | client when known, otherwise held_record | `held_record` (its id), `target_table`; and `client` = `not_known`, present only when the client is not known (also after an erasure) | `read_held_record` |
+| `visit_list.viewed` | app | agency (its id) | `from` (the first day), `days`, `rows` (numbers) | `list_visits` |
+| `client_list.viewed` | app | agency (its id) | `kind` (`all` or `schedule`), `rows` (number) | `list_clients`, `list_clients_to_schedule` |
+| `held_record_list.viewed` | app | agency (its id) | `status`, `page` (`first` or `next`), `rows` (number) | `list_held_records` |
 
-The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. `staff_profile_functions_test.sql` (K01) does the same for staff profile events, and (K03) checks that no staff profile event holds a digit. `held_records_test.sql` (S11) and `held_record_decisions_test.sql` (A04, D04) check the exact keys of the held record events (`visit_event_upload_test.sql` H25 and A04 for visit events), and D11 checks that none holds text from a note. `visit_functions_test.sql` (K01, K02) checks the exact details of the visit events, and (K05) that none holds text. `care_task_functions_test.sql` (K01) checks the exact keys of the four care task events, and (K03) that none holds a label. `task_result_upload_test.sql` (H15, A04) checks the held record events of task answers. `visit_note_upload_test.sql` (H15, A04) checks the held record events of visit notes, and (H16) that no event holds any words of a note; `visit_event_extras_test.sql` (U03) that none holds an extra. A new action needs a new row here and in the matching test.
+The test `audit_wiring_test.sql` (K01) checks that every member and agency event has exactly the keys listed here; `client_functions_test.sql` (K01) does the same for client events, and `client_follow_test.sql` checks the moves written by `deactivate_member` and `change_member_role`. `staff_profile_functions_test.sql` (K01) does the same for staff profile events, and (K03) checks that no staff profile event holds a digit. `held_records_test.sql` (S11) and `held_record_decisions_test.sql` (A04, D04) check the exact keys of the held record events (`visit_event_upload_test.sql` H25 and A04 for visit events), and D11 checks that none holds text from a note. `visit_functions_test.sql` (K01, K02) checks the exact details of the visit events, and (K05) that none holds text. `care_task_functions_test.sql` (K01) checks the exact keys of the four care task events, and (K03) that none holds a label. `task_result_upload_test.sql` (H15, A04) checks the held record events of task answers. `visit_note_upload_test.sql` (H15, A04) checks the held record events of visit notes, and (H16) that no event holds any words of a note; `visit_event_extras_test.sql` (U03) that none holds an extra. `carer_attack_test.sql` (K06) checks the exact subject and details of the six `viewed` events, and `manager_read_lists_test.sql` (G07), `read_visit_test.sql` (G04), `read_client_test.sql` (G04) and `held_record_reads_test.sql` (G06) that none holds a name, words or a location. A new action needs a new row here and in the matching test.
 
 ## Adding a new action
 
 1. Add a row to the catalogue above, with ids and codes only.
 2. Call `private.record_audit(agency, source, actor, action, subject_type, subject_id, details)` inside the function that makes the change, after the change.
 3. Add a wiring test and a row to the K01 list.
+
+For a function that only **shows** client or care data, use `private.log_view` instead of step 2 (it checks the caller again first), and give the function a kind and a call in `carer_attack_test.sql` (K01 to K07). See [manager-reads.md](manager-reads.md).
