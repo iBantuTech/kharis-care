@@ -560,7 +560,7 @@ If the SIM cannot give mobile data without internet (see the rules), O7a and O7b
 - Fake words only. Mock location app on. On the Huawei, check first that the mock position is used.
 - Mobile data **off** on the phone under test, except where a step says otherwise. The laptop needs its own internet.
 - **"Mobile data without internet"** means mobile data on, Wi-Fi off, and a SIM with no data bundle and no airtime. It takes the place of Wi-Fi without internet: the app does not look at the kind of connection, only at whether Supabase answers.
-- **Prove it first.** The 4G or LTE sign shows, **and** a website not opened before hangs, fails or shows the operator's "buy data" page in Chrome. If Chrome says "offline" at once, it does not count. Write the result as "PASS on mobile data without internet".
+- **Prove it first.** A mobile data sign shows (4G, LTE, H+ or similar), **and** a website not opened before hangs, fails or shows the operator's "buy data" page in Chrome. If Chrome says "offline" at once, it does not count. Write the result as "PASS on mobile data without internet".
 - "Wait 65 minutes" means: airplane mode on, nothing connects. Do not change the token lifetime.
 - **Development build:** keep the cable in and Metro running, also in airplane mode, except during a 65-minute wait. Red boxes in airplane mode are normal: tap Dismiss.
 - **Heat.** Start a test only when the battery is below 38 °C. Stop at 45 °C. During a 65-minute wait the phone is off the cable, with the screen off. Connect it again before you open the app, then run `adb reverse tcp:8081 tcp:8081`. If the S9 passes 45 °C again in normal use, or its battery is swollen: stop testing on it, and the owner and the planning chat choose another phone.
@@ -597,7 +597,7 @@ union all
 select 'note', left(n.body, 40), n.occurred_at, n.received_at
   from public.visit_notes n where n.membership_id = (select id from me)
 union all
-select 'HELD', h.target_table || ' ' || h.reason_code, null, h.received_at
+select 'HELD', h.target_table || ' ' || h.reason_code || ' ' || coalesce(h.payload->>'visit_task_id', '-'), null, h.received_at
   from public.held_records h where h.membership_id = (select id from me)
 order by received_at desc
 limit 40;
@@ -737,7 +737,7 @@ delete from auth.sessions
 *Server:* `notes` +1.
 
 **O12a. Sign out while a record is being sent on a bad connection.** The app never lets a carer sign out while a record waits, so this is as close as they can get.
-1. Mobile data without internet (see the rules).
+1. Mobile data without internet (see the rules). Do the full proof, website included, and note it here and in the O7b row.
 2. Open a visit. Answer one task.
 3. Go back. *See:* **Sign out** is dimmed, with "You can sign out once everything has uploaded."
 4. Scroll and open visits for a minute. *See:* the app does not hang.
@@ -749,12 +749,12 @@ delete from auth.sessions
 *Server:* `answers` +1.
 
 **O12b. Deactivated, with several records being sent**
-1. Mobile data without internet (see the rules). Wait for "No connection".
+1. Mobile data without internet (see the rules). Do the full proof, website included, and note it here and in the O7b row. Wait for "No connection".
 2. Open a visit. Answer five tasks.
 3. Run the deactivate block (O8, step 4).
 4. Wi-Fi **on**.
 5. *See:* the "not active" message within about a minute. The app does not hang.
-6. Run CHECK 2. *See:* five new `HELD` rows, nothing twice.
+6. Run CHECK 2. *See:* five new `HELD` rows, with five different task ids.
 7. Run the reactivate block. Sign in again.
 
 *Server:* `held` +5.
@@ -835,7 +835,7 @@ adb install -r app\build\outputs\apk\release\app-release.apk
 | O5 The server ends the sign-in | PASS | not planned | Commit `d1f79ed`, two runs. **29 Dec 2026:** answer saved offline at 21:46, airplane mode off at 22:57. The app was closed about 28 s after Wi-Fi came back and opened again: the right words on the sign-in screen; Carer A was refused with the right words; Carer B signed in and the answer became Saved. No note was made in this run (forgotten). The app's own sign-out ("Signing out…", nobody tapped it) took about 5 s, online: more than 2 seconds, cause unknown. Battery 33 °C at the start, about 38 °C at that sign-out, at most 39.8 °C later (phone log). CHECK 1, Carer B, before and after: sessions 2 and 1, events 2 and 2, answers 1 and 2, notes 1 and 1, held 4 and 4. **30 Dec 2026, again with the app left open:** answer and note saved offline at 23:21 and 23:22, airplane mode off at 00:38. The sign-in screen with the right words came by itself about 30 s later; its own sign-out took about 2 s. Carer B signed in: both records Saved. Battery at most about 38 °C (phone log). CHECK 1, Carer B, before and after: sessions 1 and 1, events 2 and 2, answers 2 and 3, notes 1 and 2, held 4 and 4. CHECK 2: every new record once. Carer A the same in both runs (3, 3, 2, 3, 13) |
 | O6 Nobody signed in, offline | PASS | not planned | 26 Dec 2026. The right words about 0.3 s after the tap; the button came back. **Again on 27 Dec 2026, commit `d1f79ed`:** PASS, about 0.4 s. The sign-out just before it, online, took about 4.5 s. Later, back online, the keyboard closed but its empty space stayed and the Sign in button was out of view; the owner restarted the app. On 28 Dec the keyboard was closed 10 more times on the same screen, and the button came back every time (the phone's battery was at 49.1 °C). Not tried: whether scrolling reaches the button. CHECK 1 before and after the same (Carer B: sessions 2, events 0, answers 0, notes 0, held 4; Carer A: 3, 3, 2, 3, 13); CHECK 2 the same 4 `HELD` rows |
 | O7a Connected, but no internet (mobile data) | PASS on mobile data without internet | not planned | 29 Dec 2026, commit `d1f79ed`. H+ sign with data arrows; in Chrome a page kept loading for more than 10 s, with "No internet connection" above it. The app kept the visits and said "No connection. Your work is saved on this phone." After a force stop: the visit list again. It stayed open there for about 38 s, not the planned 2 minutes. **The 2 minutes were done on 30 Dec 2026**, at the start of O7b: after a force stop the app stayed open for about 2 minutes 20 s, and the visits stayed. Counts: see O1 |
-| O7b Sign out with an expired sign-in (mobile data without internet) | PASS on mobile data without internet | not planned | 30 Dec 2026, commit `d1f79ed`. Last synced 01:10, airplane mode off at 02:19, Wi-Fi off. Mobile data sign with arrows; Chrome said "No internet connection" and its start page kept loading for more than 15 s (no website was opened this time; the same SIM as in O7a). The question "You need the internet to sign in again. Sign out anyway?" came. Sign-out took about 1.5 s from the tap to the sign-in screen (screen recording), battery about 38.5 °C. After a force stop, still without internet: the sign-in screen, no visits. Back on Wi-Fi, Carer B signed in and the visits came back about 40 s after the tap on Sign in: slow, cause unknown: "Signing in…" about 17 s (limit 30 s), "Getting things ready…" about 11 s (the membership check inside it has a limit of 15 s), then about 12 s until the first sync. In both O5 runs the visits came about 5 to 6 s after the tap. Time it again in O8. For about 1 s the list said "No visits in the next 7 days" before the visits came. Battery at most 42.3 °C, after the test (phone log). CHECK 1, Carer B, before and after: sessions 1 and 2, as expected, events 2 and 2, answers 3 and 3, notes 2 and 2, held 4 and 4; Carer A the same (3, 3, 2, 3, 13). CHECK 2: no new rows |
+| O7b Sign out with an expired sign-in (mobile data without internet) | PASS on mobile data without internet; network proof incomplete (no website opened) | not planned | 30 Dec 2026, commit `d1f79ed`. Last synced 01:10, airplane mode off at 02:19, Wi-Fi off. Mobile data sign with arrows; Chrome said "No internet connection" and its start page kept loading for more than 15 s (no website was opened this time; the same SIM as in O7a). The question "You need the internet to sign in again. Sign out anyway?" came. Sign-out took about 1.5 s from the tap to the sign-in screen (screen recording), battery about 38.5 °C. After a force stop, still without internet: the sign-in screen, no visits. Back on Wi-Fi, Carer B signed in and the visits came back about 40 s after the tap on Sign in: slow, cause unknown: "Signing in…" about 17 s (limit 30 s), "Getting things ready…" about 11 s (the membership check inside it has a limit of 15 s), then about 12 s until the first sync. In both O5 runs the visits came about 5 to 6 s after the tap. Time it again in O8. For about 1 s the list said "No visits in the next 7 days" before the visits came. Battery at most 42.3 °C, after the test (phone log). CHECK 1, Carer B, before and after: sessions 1 and 2, as expected, events 2 and 2, answers 3 and 3, notes 2 and 2, held 4 and 4; Carer A the same (3, 3, 2, 3, 13). CHECK 2: no new rows |
 | Short check on real Wi-Fi without internet: the visits stay, "No connection", and it comes back by itself | WAITING | not planned | Does not block the merge |
 | O8 Deactivated while offline | WAITING | not planned | |
 | O9 Ordinary sign-out and sign-in | PASS | not planned | 26 Dec 2026. Sign-out took 1.4 s, online (screen recording). The same 6 visits came back; server counts unchanged. **Again on 27 Dec 2026, commit `d1f79ed`:** PASS. Sign-out took 1.4 s, online (screen recording). The visits came back. CHECK 1 and CHECK 2: see O6 |
