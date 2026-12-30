@@ -8,7 +8,7 @@
 -- Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(18);
+select plan(19);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -200,7 +200,7 @@ begin
   perform pg_temp.must(pg_temp.dis('k', 'visit_notes', 'hnx', 'Fake X words in the decision'), 'ok:done');
 end $$;
 
--- ===== X01-X04: a note does not stop a visit being cancelled =====
+-- ===== X01-X05: a note does not stop a visit being cancelled =====
 select is(pg_temp.cancel('k', 'vA1'), 'ok:done',
   'X01 a visit with only a note can be cancelled');
 select is(
@@ -208,8 +208,12 @@ select is(
   pg_temp.as_user('c1', format('select count(*)::text from public.visit_notes where visit_id = %L', pg_temp.u('vA1')))
   || ' ' ||
   pg_temp.as_user('k', format('select count(*)::text from public.visit_notes where visit_id = %L', pg_temp.u('vA1'))),
-  '1 ok:1 ok:1',
-  'X02 its note stays, and the author and the coordinator still read it');
+  '1 ok:1 ok:0',
+  'X02 its note stays, and the author still reads it; the coordinator does not, directly from the table');
+select is(
+  pg_temp.as_user('k', format('select public.read_visit(%L) #>> ''{notes,0,body}''', pg_temp.u('vA1'))),
+  'ok:' || (select n.body from public.visit_notes n where n.visit_id = pg_temp.u('vA1')),
+  'X05 the coordinator still reads that note through read_visit');
 select is(pg_temp.cancel('k', 'vA3'), 'ok:done',
   'X03 a visit with only a held note can be cancelled');
 select is(pg_temp.cancel('k', 'vA2'), 'error:This visit has already started',

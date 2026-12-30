@@ -74,8 +74,8 @@ One row is one fact: this member checked in to (or out of) this visit, at this t
 
 | Who | Reads |
 |---|---|
-| Active coordinator, manager, admin | every event of the agency, a deactivated author's included |
-| Active carer | only the events they wrote |
+| Any active member, directly from the table | only the events they wrote (since migration 41 for coordinators and above too) |
+| Active coordinator, manager, admin, through `read_visit` | every event of the agency, a deactivated author's included. Each view is logged: [manager-reads.md](manager-reads.md) |
 | Deactivated members, other agencies, platform staff, `anon` | nothing |
 | Service role | everything (read only) |
 
@@ -205,8 +205,8 @@ Rota screens and changing a visit's times or carer come in Phase 2. Until then, 
 
 | Who | Reads |
 |---|---|
-| Active coordinator, manager, admin | every visit of the agency |
-| Active carer | their own visits only, cancelled ones included |
+| Any active member, directly from the table | the visits assigned to them only, cancelled ones included (since migration 41 for coordinators and above too) |
+| Active coordinator, manager, admin, through `list_visits` and `read_visit` | every visit of the agency. Each view is logged: [manager-reads.md](manager-reads.md) |
 | Deactivated members, other agencies, platform staff, `anon` | nothing |
 | Service role | everything (read only: no insert, update, delete or truncate) |
 
@@ -255,9 +255,9 @@ The phone reads from PowerSync, not the API, so the filter lives in the `powersy
 **Who receives what**
 
 - A carer: their own visits, those visits' clients (11 columns), and the events they wrote. Never another carer's visits or events, another agency's data, or a client they have no visit with.
-- Coordinators and above: the same streams, so only visits assigned to themselves and events they wrote. Nothing agency-wide: the manager side is the web dashboard (Phase 2).
+- Coordinators and above: the same streams, so only visits assigned to themselves and events they wrote. Nothing agency-wide: managers use the web, through the logged functions in [manager-reads.md](manager-reads.md).
 - A deactivated member: nothing.
-- **Carers have no API read of `clients`** (decided in Task 16), nor of `carer_client_details`: the stream is the only door, and it sends only the approved columns. `carer_attack_test.sql` keeps the carer's `clients` count at 0 and refuses everyone on `carer_client_details`.
+- **Carers have no API read of `clients`** (decided in Task 16), nor of `carer_client_details`: the stream is the only door, and it sends only the approved columns. `carer_attack_test.sql` refuses everyone on `clients` (since migration 41) and on `carer_client_details`.
 - PowerSync's service itself sees every row of the published tables (all agencies): `visits`, `visit_events` (every check-in's time and location) and the 11-column copies in `carer_client_details`, never `clients`. This is on the list for the data-protection adviser. Each user receives only what their streams select.
 
 ## The window: how far back and ahead
@@ -315,9 +315,11 @@ commit;
 
 For a cancellation, use `select public.cancel_visit('<visit id>', 'client_cancelled');` in place of the `add_visit` line. The same block runs `add_member` and `add_client`.
 
+**Look up ids before `set local role authenticated`,** or write them in by hand. After that line the block reads as that person, and since migration 41 a manager reads no clients and only their own visits directly. `mobile/docs/visit-screens.md` has an example.
+
 ## Hosted setup for Task 16b (done on 18 December 2026)
 
-**For the next push, do not follow these steps.** Use "Hosted setup" in [visit-notes.md](visit-notes.md): migrations 30 to 38 if Task 18's push has not happened yet, then access to the two task tables ([care-tasks.md](care-tasks.md)) and to `visit_notes`, then the streams. The current `sync-rules.yaml` also reads those tables, so deploying it before that access is given fails. The steps below are kept as the record of Task 16b.
+**For the next push, do not follow these steps.** For migrations 39 to 41, use "Hosted setup" in [manager-reads.md](manager-reads.md). For an older push it was "Hosted setup" in [visit-notes.md](visit-notes.md): migrations 30 to 38 if Task 18's push has not happened yet, then access to the two task tables ([care-tasks.md](care-tasks.md)) and to `visit_notes`, then the streams. The current `sync-rules.yaml` also reads those tables, so deploying it before that access is given fails. The steps below are kept as the record of Task 16b.
 
 In this order. Deploying the streams first fails, because PowerSync cannot find the table. Tables from Task 16 are already set up.
 
@@ -498,15 +500,15 @@ Stay connected as **Carer A** for steps 1 to 5. Step 6 changes to Carer 2 A.
 
 ## Tests
 
-- `visits_test.sql` (50): the table's protection, links and checks, the guard, who sees what, and a deactivated member's visits.
+- `visits_test.sql` (55): the table's protection, links and checks, the guard, who sees what (directly and through `list_visits`), and a deactivated member's visits.
 - `visit_functions_test.sql` (57): `add_visit` and `cancel_visit` for each role, every refusal, the audit events (K05: the exact shape of every visit event; K06: no text), erasure with visits, and the grants.
 - `visits_isolation_test.sql` (2): both functions refuse to run outside READ COMMITTED.
 - `carer_client_details_test.sql` (24): the copy's protection, that it follows its client on every path, the guard, no API read for anyone, erasure, and the keys.
-- `visit_events_test.sql` (52): the events table's protection, links and checks, the append-only guard, and who sees what.
-- `visit_event_upload_test.sql` (106): the upload door, every reason code and error, accept, dismiss, who may decide, a visit of another branch, and the hidden client link.
+- `visit_events_test.sql` (57): the events table's protection, links and checks, the append-only guard, and who sees what (directly and through `read_visit`).
+- `visit_event_upload_test.sql` (108): the upload door, every reason code and error, accept, dismiss, who may decide, a visit of another branch, and the hidden client link.
 - `visit_events_isolation_test.sql` (1): the door refuses to run outside READ COMMITTED.
 - `visit_event_rules_test.sql` (30): a started visit cannot be cancelled, erasure with events, and a phone that sends afterwards.
 - The tests for tasks, `add_visit` copying them and answers blocking a cancel are listed in [care-tasks.md](care-tasks.md).
 - The Task 18b tests (notes, the event door's three new values, notes not blocking a cancel) are listed in [visit-notes.md](visit-notes.md).
 - `sync_guard_test.sql` S04, S07 to S11 and `sync_probe_test.sql` B01: the publication's exact tables, `clients` never published, the copy's 11 columns, and the exact columns of `visit_events` and `visits`.
-- `carer_attack_test.sql`: the `visits` and `visit_events` rows (carer 1, coordinator 2, deactivated 0), F27 (no sending as a colleague), the `carer_client_details` row (permission denied for everyone), the carer's `clients` count still 0, and F01 with `add_visit`, `cancel_visit` and `submit_visit_event`.
+- `carer_attack_test.sql`: the `visits` and `visit_events` rows (everyone only their own, deactivated 0), F27 (no sending as a colleague), the `carer_client_details` row (permission denied for everyone), `clients` refused for everyone too (since migration 41), and F01 with `add_visit`, `cancel_visit` and `submit_visit_event`.

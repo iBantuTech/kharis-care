@@ -79,7 +79,7 @@ From then on a pull request cannot be merged into `main` until the database test
 
 ## 7. The "new table needs a decision" rule
 
-Two tests stop anything new from slipping in unnoticed. They fail until the owner has decided, and the decision is written into the test and the docs.
+Three tests stop anything new from slipping in unnoticed. They fail until the owner has decided, and the decision is written into the test and the docs.
 
 | Change | Test that fails | What to do |
 |---|---|---|
@@ -87,6 +87,9 @@ Two tests stop anything new from slipping in unnoticed. They fail until the owne
 | A table or view removed | D02 | Remove its row. |
 | New write rights for signed-in users | W01 | Decide, then update the expected list in W01. |
 | A new RPC in `public` | F01 (and F02 if `anon` can call it) | Decide who may call it; add it to F01. |
+| A new RPC in `public`, whatever it does | K01 to K03 | Give it a kind and a return type in `pg_temp.rpc_kinds`: logged read, staff read, upload door or write. A write returns nothing, an id or a number, never data about a client. |
+| A new function that shows client or care data | K04 to K07 | It is a **logged read**: it writes one audit event through `private.log_view` and gives no data without it. Add a call in `pg_temp.logged_calls`. See [manager-reads.md](manager-reads.md). |
+| A new table that leads to a client or a visit (by foreign key) | `direct_reads_closed_test.sql` C07 | Decide what people may read directly: at most their own rows. Managers get the rest from a logged read. Update the list in the test, and [clients.md](clients.md) if `erase_client` must empty it. |
 | A new callable helper in `private` | F03 or F04 | Decide; normally it should not be callable at all. |
 | A table added to the `powersync` publication, a publication made "for all tables" or for a whole schema, or a table added to any other publication | `sync_guard_test.sql` S01 to S05 | An owner's decision: PowerSync reads every row and change of every published table. Update S04 and `sync_probe_test.sql` B01 and [sync-probe.md](sync-probe.md). |
 | A column added to or removed from a published table (`carer_client_details`, `visit_events`, `visits`, `visit_tasks`, `visit_task_results`, `visit_notes`) | S08 to S14 | An owner's decision: PowerSync receives the column for every agency. Decide too whether the phone gets it (`sync-rules.yaml`). Update the test's list, [visits.md](visits.md), [care-tasks.md](care-tasks.md) or [visit-notes.md](visit-notes.md). |

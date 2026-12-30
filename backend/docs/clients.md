@@ -45,7 +45,8 @@ Every move between the three is allowed, including `discharged` back to `active`
 ## Who can see clients
 
 - An active coordinator, manager or admin of the agency sees ALL of the agency's clients (agency-wide, not only their branch), for the same reason as the staff directory: cover and "nobody forgotten" need the whole agency.
-- The client's usual care tasks have their own rules: coordinators and above read them agency-wide, carers never do. See [care-tasks.md](care-tasks.md).
+- **They see them only through functions that log each view** (since migration 41): `list_clients`, `list_clients_to_schedule` and `read_client`. Nobody who signs in can read the table directly: "permission denied". See [manager-reads.md](manager-reads.md).
+- The client's usual care tasks come with `read_client`, for the same people; carers never get them. See [care-tasks.md](care-tasks.md).
 - Carers have **no API read** of clients (decided in Task 16). A carer's phone receives, through the sync stream only, the 11 approved columns of the clients they have any visit with, cancelled ones included (since Task 16b), from the narrow copy `carer_client_details` (migration 25), never from `clients`: never `status`, `responsible_member_id`, `created_at` or `updated_at`. `clients` itself is never published, because PowerSync's first copy of a table reads every column. See [visits.md](visits.md).
 - Deactivated members, other agencies, platform staff and `anon` see nothing.
 
@@ -119,8 +120,8 @@ The `member.deactivated` and `member.role_changed` events are unchanged: their c
 
 ## Protection
 
-- Row-level security is on, with one read policy (`clients_read`).
-- `authenticated` may only select (column grants). `anon` has nothing.
+- Row-level security is on, with no policy: nothing is open to signed-in users (the read policy `clients_read` was dropped in migration 41).
+- `authenticated` and `anon` have no rights at all on the table.
 - The service role keeps select, insert and update for operator repairs, but cannot delete or truncate, so the paper trail cannot be skipped through the API (decided by the user on 2026-12-10). The SQL editor (as `postgres`) still can delete: operators must always use `erase_client` instead.
 - The commit-time rule (`clients_responsible` on clients, `memberships_client_responsible` on memberships).
 - The id never changes: `clients_id_immutable` refuses it on every path, the service role and the SQL editor included ("A client's id cannot be changed").
@@ -135,7 +136,8 @@ Contact details, next of kin, allergies and notes: a separate task, each field w
 
 ## Tests
 
-- `clients_test.sql` (50): the table's protection (the permanent id included), row checks, the commit-time rule, and who sees what.
+- `clients_test.sql` (61): the table's protection (the permanent id included), row checks, the commit-time rule, that nobody reads the table directly, and who gets what from the functions.
+- The tests of the three functions are listed in [manager-reads.md](manager-reads.md).
 - `client_functions_test.sql` (82): the four functions and erasure, their refusals, events and grants.
 - `client_follow_test.sql` (19): clients follow their responsible person, the safety net, containment, and the unchanged grants of the two replaced functions.
 - `operator_discharge_test.sql` (24): the operator's discharge: who may run it, its refusals, that only the status changes, its one event, and the responsible-person rule afterwards, a contained agency included.

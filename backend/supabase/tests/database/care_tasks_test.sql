@@ -4,7 +4,7 @@
 -- Rules: backend/docs/care-tasks.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(94);
+select plan(103);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -136,10 +136,30 @@ $$;
 
 -- What a signed-in user sees: 'client_tasks/visit_tasks/visit_task_results'.
 create function pg_temp.seen(n text) returns text language sql as $$
-  select pg_temp.q_as('authenticated', pg_temp.u(n),
-    'select (select count(*) from public.client_tasks) || ''/'' || '
-    '(select count(*) from public.visit_tasks) || ''/'' || '
+  select replace(pg_temp.q_as('authenticated', pg_temp.u(n), 'select count(*)::text from public.client_tasks'),
+                 'error:permission denied for table client_tasks', 'denied')
+         || ' ' ||
+         pg_temp.q_as('authenticated', pg_temp.u(n),
+    'select (select count(*) from public.visit_tasks) || ''/'' || '
     '(select count(*) from public.visit_task_results)')
+$$;
+
+-- What they get from the logged functions (migration 39): the ids of the usual
+-- tasks (read_client of these clients), and of the visit tasks and every answer
+-- (read_visit of these visits); or the words of the first refusal.
+create function pg_temp.through(n text, clients text[], visits text[]) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n), format(
+    'select string_agg(x.id, '' '' order by x.id) from ('
+    'select t ->> ''id'' as id from unnest(%L::uuid[]) c, jsonb_array_elements(public.read_client(c) -> ''tasks'') t '
+    'union all select y.id from unnest(%L::uuid[]) v, jsonb_array_elements(public.read_visit(v) -> ''tasks'') t, '
+    'lateral (select t ->> ''id'' as id union all '
+    'select r ->> ''id'' from jsonb_array_elements(t -> ''answers'') r) y) x',
+    (select coalesce(array_agg(pg_temp.u(s)), '{}') from unnest(clients) s),
+    (select coalesce(array_agg(pg_temp.u(s)), '{}') from unnest(visits) s)))
+$$;
+-- The answer through() must give for these rows.
+create function pg_temp.these(names text[]) returns text language sql immutable as $$
+  select 'ok:' || string_agg(pg_temp.u(s)::text, ' ' order by pg_temp.u(s)::text) from unnest(names) s
 $$;
 
 -- The columns of a table that signed-in users may select, in alphabetical order.
@@ -258,8 +278,8 @@ select is(
   3,
   'P01 row-level security is on for all three tables');
 select is(pg_temp.readable('client_tasks'),
-  'agency_id, area, client_id, created_at, created_by, id, label, retired_at, retired_by, sort_order',
-  'P02 signed-in users may select exactly the 10 columns of client_tasks');
+  null,
+  'P02 signed-in users may select no column of client_tasks (managers use read_client, which is logged)');
 select is(pg_temp.readable('visit_tasks'),
   'agency_id, area, created_at, created_by, id, label, sort_order, source_task_id, visit_id, '
   'withdrawn_at, withdrawn_by',
@@ -572,28 +592,48 @@ select is(pg_temp.exec_as('authenticated', pg_temp.u('c1'),
   'error:permission denied for table visit_task_results',
   'W06 a carer cannot delete their own result');
 
--- ===== R01-R15: who sees what (usual tasks / visit tasks / results) =====
-select is(pg_temp.seen('a'), 'ok:3/4/3', 'R01 the owner sees everything of the agency');
-select is(pg_temp.seen('m'), 'ok:3/4/3', 'R02 the manager sees everything of the agency');
-select is(pg_temp.seen('k'), 'ok:3/4/3', 'R03 the coordinator sees everything of the agency');
-select is(pg_temp.seen('c1'), 'ok:0/3/2',
-  'R04 Carer 1 sees no usual tasks, the 3 tasks of their visit, and their own 2 results');
-select is(pg_temp.seen('c2'), 'ok:0/1/1',
-  'R05 Carer 2 sees no usual tasks, the 1 task of their visit, and their own 1 result');
+-- ===== R01-R24: who sees what (usual tasks, then visit tasks / results) =====
+-- Directly from the tables: usual tasks nobody, the rest only their own (since
+-- migration 41). Managers get everything from read_client and read_visit.
+select is(pg_temp.seen('a'), 'denied ok:0/0', 'R01 the owner, with no visit of their own, reads nothing directly');
+select is(pg_temp.through('a', array['clA', 'clA2'], array['vA1', 'vA2']), pg_temp.these(array['tA1', 'tA2', 'tA3', 'xA1', 'xA2', 'xA3', 'xA4', 'rA1', 'rA2', 'rA3']),
+  'R16 the owner gets everything of the agency from the functions: 3 usual tasks, 4 visit tasks, 3 results');
+select is(pg_temp.seen('m'), 'denied ok:0/0', 'R02 the manager, with no visit of their own, reads nothing directly');
+select is(pg_temp.through('m', array['clA', 'clA2'], array['vA1', 'vA2']), pg_temp.these(array['tA1', 'tA2', 'tA3', 'xA1', 'xA2', 'xA3', 'xA4', 'rA1', 'rA2', 'rA3']),
+  'R17 the manager gets everything of the agency from the functions: 3 usual tasks, 4 visit tasks, 3 results');
+select is(pg_temp.seen('k'), 'denied ok:0/0', 'R03 the coordinator, with no visit of their own, reads nothing directly');
+select is(pg_temp.through('k', array['clA', 'clA2'], array['vA1', 'vA2']), pg_temp.these(array['tA1', 'tA2', 'tA3', 'xA1', 'xA2', 'xA3', 'xA4', 'rA1', 'rA2', 'rA3']),
+  'R18 the coordinator gets everything of the agency from the functions: 3 usual tasks, 4 visit tasks, 3 results');
+select is(pg_temp.seen('c1'), 'denied ok:3/2',
+  'R04 Carer 1 is refused the usual tasks, and sees the 3 tasks of their visit, and their own 2 results');
+select is(pg_temp.seen('c2'), 'denied ok:1/1',
+  'R05 Carer 2 is refused the usual tasks, and sees the 1 task of their visit, and their own 1 result');
 select is(pg_temp.q_as('authenticated', pg_temp.u('c2'),
     format('select (select count(*) from public.visit_tasks where visit_id = %1$L) + '
            '(select count(*) from public.visit_task_results where visit_id = %1$L)', pg_temp.u('vA1'))),
   'ok:0',
   'R06 Carer 2 sees nothing of Carer 1''s visit');
-select is(pg_temp.seen('bk'), 'ok:1/1/1', 'R07 Agency B''s coordinator sees only Agency B''s rows');
-select is(pg_temp.seen('bc'), 'ok:0/1/1', 'R08 Agency B''s carer sees only their own visit''s rows');
+select is(pg_temp.seen('bk'), 'denied ok:0/0',
+  'R07 Agency B''s coordinator, with no visit of their own, reads nothing directly');
+select is(pg_temp.through('bk', array['clB'], array['vB1']), pg_temp.these(array['tB1', 'xB1', 'rB1']),
+  'R19 Agency B''s coordinator gets Agency B''s rows from the functions');
+select is(pg_temp.seen('bc'), 'denied ok:1/1', 'R08 Agency B''s carer sees only their own visit''s rows');
 select is(pg_temp.q_as('authenticated', pg_temp.u('bk'),
     format('select (select count(*) from public.client_tasks where agency_id = %1$L) + '
            '(select count(*) from public.visit_tasks where agency_id = %1$L) + '
            '(select count(*) from public.visit_task_results where agency_id = %1$L)', pg_temp.u('agencyA'))),
-  'ok:0',
-  'R09 Agency B''s coordinator sees nothing of Agency A');
-select is(pg_temp.seen('ps'), 'ok:0/0/0', 'R10 platform staff see nothing through the API');
+  'error:permission denied for table client_tasks',
+  'R09 Agency B''s coordinator cannot even ask for Agency A''s usual tasks');
+select is(pg_temp.through('bk', array['clA'], '{}') || ' / ' || pg_temp.through('bk', '{}', array['vA1']),
+  'error:You cannot see this client / error:You cannot see this visit',
+  'R20 Agency B''s coordinator gets nothing of Agency A from the functions either');
+select is(pg_temp.seen('ps'), 'denied ok:0/0', 'R10 platform staff see nothing through the API');
+select is(pg_temp.through('ps', array['clA'], '{}') || ' / ' || pg_temp.through('ps', '{}', array['vA1']),
+  'error:You are not a member of an agency / error:You are not a member of an agency',
+  'R21 platform staff get nothing from the functions');
+select is(pg_temp.through('c1', array['clA'], '{}') || ' / ' || pg_temp.through('c1', '{}', array['vA1']),
+  'error:Your role cannot see this / error:Your role cannot see this',
+  'R22 a carer gets nothing from the functions, not even their own visit');
 select is(
   (select string_agg(t, ', ') from pg_temp.the_tables() t
     where pg_temp.q_as('anon', null, format('select count(*)::text from public.%I', t))
@@ -606,22 +646,27 @@ begin
   perform pg_temp.do_as('m', format('select public.deactivate_member(%L)', pg_temp.mid('c1')));
 end $$;
 
-select is(pg_temp.seen('c1'), 'ok:0/0/0', 'R12 the deactivated Carer 1 sees nothing');
-select is(pg_temp.seen('k'), 'ok:3/4/3', 'R13 the coordinator still sees the deactivated carer''s results');
+select is(pg_temp.seen('c1'), 'denied ok:0/0', 'R12 the deactivated Carer 1 sees nothing');
+select is(pg_temp.seen('k'), 'denied ok:0/0', 'R13 the coordinator reads none of the deactivated carer''s results directly');
+select is(pg_temp.through('k', array['clA', 'clA2'], array['vA1', 'vA2']), pg_temp.these(array['tA1', 'tA2', 'tA3', 'xA1', 'xA2', 'xA3', 'xA4', 'rA1', 'rA2', 'rA3']),
+  'R23 the coordinator still gets the deactivated carer''s tasks and results from the functions');
 
 do $$
 begin
   perform pg_temp.do_as('m', format('select public.reactivate_member(%L)', pg_temp.mid('c1')));
 end $$;
 
-select is(pg_temp.seen('c1'), 'ok:0/3/2', 'R14 after reactivation Carer 1 sees their rows again');
+select is(pg_temp.seen('c1'), 'denied ok:3/2', 'R14 after reactivation Carer 1 sees their rows again');
 
 do $$
 begin
   perform pg_temp.do_as('m', format('select public.deactivate_member(%L)', pg_temp.mid('k')));
 end $$;
 
-select is(pg_temp.seen('k'), 'ok:0/0/0', 'R15 the deactivated coordinator sees nothing');
+select is(pg_temp.seen('k'), 'denied ok:0/0', 'R15 the deactivated coordinator sees nothing');
+select is(pg_temp.through('k', array['clA'], '{}') || ' / ' || pg_temp.through('k', '{}', array['vA1']),
+  'error:Your access changed while this request was running / error:Your access changed while this request was running',
+  'R24 the deactivated coordinator gets nothing from the functions');
 
 select * from finish();
 rollback;

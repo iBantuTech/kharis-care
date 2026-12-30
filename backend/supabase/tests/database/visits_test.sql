@@ -4,7 +4,7 @@
 -- Rules: backend/docs/visits.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(50);
+select plan(55);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -107,6 +107,15 @@ $$;
 -- How many visits a signed-in user sees through the API.
 create function pg_temp.seen(n text) returns text language sql as $$
   select pg_temp.q_as('authenticated', pg_temp.u(n), 'select count(*)::text from public.visits')
+$$;
+
+-- What a signed-in user gets from list_visits (migration 39) for 10 and 11 January:
+-- the visits in the list's order, a cancelled one marked.
+create function pg_temp.listed(n text) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n),
+    'select string_agg((x.v ->> ''visit_id'') || case when x.v ->> ''cancelled_at'' is not null '
+    'then ''(cancelled)'' else '''' end, '' '' order by x.o) '
+    'from jsonb_array_elements(public.list_visits(''2027-01-10'', 2) -> ''visits'') with ordinality x(v, o)')
 $$;
 
 -- ===== Fake data =====
@@ -280,10 +289,18 @@ select is(pg_temp.try(format('delete from public.visits where id = %L', pg_temp.
   'ok',
   'G10 a delete is not blocked by the guard (erase_client removes a client''s visits)');
 
--- ===== R01-R12: who sees what =====
-select is(pg_temp.seen('a'), 'ok:3', 'R01 the owner sees all 3 of the agency''s visits');
-select is(pg_temp.seen('m'), 'ok:3', 'R02 the manager sees all 3 of the agency''s visits');
-select is(pg_temp.seen('k'), 'ok:3', 'R03 the coordinator sees all 3 of the agency''s visits');
+-- ===== R01-R16: who sees what =====
+-- Directly from the table everybody sees only the visits assigned to them (since
+-- migration 41). Managers get the agency's visits from list_visits, which is logged.
+select is(pg_temp.seen('a'), 'ok:0', 'R01 the owner, with no visit of their own, reads none directly');
+select is(pg_temp.listed('a'), 'ok:' || concat_ws(' ', pg_temp.u('vA1'), pg_temp.u('vA3'), pg_temp.u('vA2') || '(cancelled)'),
+  'R13 the owner gets all 3 of the agency''s visits from list_visits, the cancelled one included');
+select is(pg_temp.seen('m'), 'ok:0', 'R02 the manager, with no visit of their own, reads none directly');
+select is(pg_temp.listed('m'), 'ok:' || concat_ws(' ', pg_temp.u('vA1'), pg_temp.u('vA3'), pg_temp.u('vA2') || '(cancelled)'),
+  'R14 the manager gets all 3 of the agency''s visits from list_visits, the cancelled one included');
+select is(pg_temp.seen('k'), 'ok:0', 'R03 the coordinator, with no visit of their own, reads none directly');
+select is(pg_temp.listed('k'), 'ok:' || concat_ws(' ', pg_temp.u('vA1'), pg_temp.u('vA3'), pg_temp.u('vA2') || '(cancelled)'),
+  'R15 the coordinator gets all 3 of the agency''s visits from list_visits, the cancelled one included');
 select is(pg_temp.seen('c1'), 'ok:2', 'R04 Carer 1 sees exactly their own 2 visits');
 select is(pg_temp.q_as('authenticated', pg_temp.u('c1'),
     format('select count(*)::text from public.visits where id = %L', pg_temp.u('vA2'))),
@@ -299,13 +316,15 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('bc'),
     format('select count(*)::text from public.visits where agency_id = %L', pg_temp.u('agencyA'))),
   'ok:0',
   'R09 Agency B''s carer sees none of Agency A''s visits');
-select is(pg_temp.seen('bk'), 'ok:1', 'R10 Agency B''s coordinator sees only Agency B''s visit');
+select is(pg_temp.seen('bk'), 'ok:0', 'R10 Agency B''s coordinator, with no visit of their own, reads none directly');
+select is(pg_temp.listed('bk'), 'ok:' || pg_temp.u('vB1'),
+  'R16 Agency B''s coordinator gets only Agency B''s visit from list_visits');
 select is(pg_temp.seen('ps'), 'ok:0', 'R11 platform staff see no visits through the API');
 select matches(pg_temp.q_as('anon', null, 'select count(*)::text from public.visits'),
   '^error:permission denied',
   'R12 anon cannot read visits');
 
--- ===== D01-D05: a deactivated member's visits stay assigned =====
+-- ===== D01-D06: a deactivated member's visits stay assigned =====
 create temp table visits_before_deactivation as
   select * from public.visits v where v.assigned_member_id = pg_temp.mid('c1');
 
@@ -321,8 +340,10 @@ select is(
   'D01 deactivating Carer 1 leaves their visits exactly as they were');
 select ok((select v.cancelled_at is null from public.visits v where v.id = pg_temp.u('vA1')),
   'D02 Carer 1''s open visit is not cancelled by the deactivation');
-select is(pg_temp.seen('k'), 'ok:3',
-  'D03 the coordinator still sees all 3 visits, Carer 1''s included');
+select is(pg_temp.seen('k'), 'ok:0',
+  'D03 the coordinator reads none of Carer 1''s visits directly after the deactivation either');
+select is(pg_temp.listed('k'), 'ok:' || concat_ws(' ', pg_temp.u('vA1'), pg_temp.u('vA3'), pg_temp.u('vA2') || '(cancelled)'),
+  'D06 the coordinator still gets all 3 visits from list_visits, Carer 1''s included');
 select is(pg_temp.seen('c1'), 'ok:0',
   'D04 the deactivated Carer 1 sees no visits');
 

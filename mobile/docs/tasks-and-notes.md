@@ -304,13 +304,14 @@ Now tap **Check in** on this visit (it is needed for V25). Leave "Help to walk t
 
 ```sql
 begin;
-select set_config('request.jwt.claims', json_build_object(
-  'sub', (select id from auth.users where email = 'owner.b@test.local'),
-  'role', 'authenticated')::text, true);
+select
+  set_config('test.task', (select t.id::text from public.visit_tasks t
+    where t.visit_id = '<visit_id marked V20>' and t.label = 'Help to walk to the chair'), true),
+  set_config('request.jwt.claims', json_build_object(
+    'sub', (select id from auth.users where email = 'owner.b@test.local'),
+    'role', 'authenticated')::text, true);
 set local role authenticated;
-select public.withdraw_visit_task(t.id)
-  from public.visit_tasks t
- where t.visit_id = '<visit_id marked V20>' and t.label = 'Help to walk to the chair';
+select public.withdraw_visit_task(current_setting('test.task')::uuid);
 commit;
 ```
 

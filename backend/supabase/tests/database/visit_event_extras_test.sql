@@ -6,7 +6,7 @@
 -- Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(29);
+select plan(30);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -91,6 +91,22 @@ $$;
 create function pg_temp.acc(who text, ev text) returns text language sql as $$
   select pg_temp.q_as('authenticated', pg_temp.u(who),
     format('select ''done'' from public.accept_held_record(%L)', pg_temp.hid(ev)))
+$$;
+
+-- The extras a signed-in user gets from read_visit (migration 39, logged) of some
+-- visits: 'event/device/reason/mock' for each event that has any.
+create function pg_temp.opened_extras(n text, visits uuid[]) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n), format(
+    'select string_agg(concat_ws(''/'', x ->> ''id'', coalesce(x ->> ''device_id'', ''-''), '
+    'coalesce(x ->> ''location_reason'', ''-''), coalesce(x ->> ''is_mock'', ''-'')), '' '' order by x ->> ''id'') '
+    'from unnest(%L::uuid[]) v, jsonb_array_elements(public.read_visit(v) -> ''events'') x '
+    'where coalesce(x ->> ''device_id'', x ->> ''location_reason'', x ->> ''is_mock'') is not null', visits))
+$$;
+-- The same from the table itself, for a whole agency.
+create function pg_temp.all_extras(agency text) returns text language sql stable as $$
+  select 'ok:' || string_agg(concat_ws('/', x.event_id, coalesce(x.device_id::text, '-'), coalesce(x.location_reason, '-'),
+                                       coalesce(x.is_mock::text, '-')), ' ' order by x.event_id::text)
+    from public.visit_event_extras x where x.agency_id = pg_temp.u(agency)
 $$;
 
 -- ===== Fake data =====
@@ -242,7 +258,7 @@ select is(pg_temp.acc('k', 'o4') || ' ' || pg_temp.extras('o4'),
   'ok:done none',
   'A03 an older held event without extras is filed with no extras row');
 
--- ===== R01-R03: who reads extras through the API =====
+-- ===== R01-R04: who reads extras through the API =====
 do $$
 begin
   if pg_temp.sub('c2', 'r1', 'w2', 'check_in', 'no', ', p_is_mock => false') <> 'ok:stored' then
@@ -258,8 +274,12 @@ select is(
   'R01 Carer 1 reads exactly the extras of their own events');
 select is(
   pg_temp.q_as('authenticated', pg_temp.u('k'), 'select count(*)::text from public.visit_event_extras'),
-  'ok:' || (select count(*) from public.visit_event_extras x where x.agency_id = pg_temp.u('agencyA')),
-  'R02 the coordinator reads all of the agency''s extras');
+  'ok:0',
+  'R02 the coordinator, with no event of their own, reads no extras directly (since migration 41)');
+select is(
+  pg_temp.opened_extras('k', (select array_agg(v.id) from public.visits v where v.agency_id = pg_temp.u('agencyA'))),
+  pg_temp.all_extras('agencyA'),
+  'R04 the coordinator gets all of the agency''s extras from read_visit, which is logged');
 select is(
   pg_temp.q_as('authenticated', pg_temp.u('c2'), format(
     'select count(*)::text from public.visit_event_extras where event_id <> %L', pg_temp.u('r1'))),

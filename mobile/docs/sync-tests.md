@@ -603,19 +603,23 @@ order by received_at desc
 limit 40;
 ```
 
-**ADD VISITS: once at the start of each test day.** Six visits for Carer B; use a new one for each test. For Carer A change three words: `carer.b` to `carer.a`, `owner.b` to `owner.a`, `B3` to `A3`.
+**ADD VISITS: once at the start of each test day.** Six visits for Carer B; use a new one for each test. For Carer A change three words: `carer.b` to `carer.a`, `owner.b` to `owner.a` (it appears **twice**), `B3` to `A3`.
 
 ```sql
 begin;
 select
   set_config('test.carer', (select m.id::text from public.memberships m
     join auth.users u on u.id = m.user_id where u.email = 'carer.b@test.local'), true),
+  set_config('test.client', (select c.id::text from public.clients c
+    join public.memberships m on m.agency_id = c.agency_id
+    join auth.users u on u.id = m.user_id
+   where u.email = 'owner.b@test.local' and c.display_name = 'Test Client B3'), true),
   set_config('request.jwt.claims', json_build_object(
     'sub', (select id from auth.users where email = 'owner.b@test.local'),
     'role', 'authenticated')::text, true);
 set local role authenticated;
 select n as visit, public.add_visit(
-    (select c.id from public.clients c where c.display_name = 'Test Client B3'),
+    current_setting('test.client')::uuid,
     current_setting('test.carer')::uuid,
     date_trunc('minute', now()) + n * interval '5 min',
     date_trunc('minute', now()) + interval '10 hours') as visit_id

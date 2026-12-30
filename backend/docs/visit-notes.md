@@ -64,9 +64,11 @@ A visit can have several notes. To show them: **leave out every note that anothe
 
 | Who | `visit_notes` | `visit_event_extras` |
 |---|---|---|
-| Coordinator, registered manager, admin, owner | every note of their agency | every row of their agency |
-| Carer (and any other active member) | only the notes they wrote | only the extras of events they wrote |
+| Any active member, directly from the table | only the notes they wrote | only the extras of events they wrote |
+| Coordinator, registered manager, admin, owner, through `read_visit` | every note of their agency | every row of their agency |
 | A deactivated member, another agency, platform staff, anon | nothing | nothing |
+
+Before migration 41 the second group read the tables directly. Now each of their views is logged: [manager-reads.md](manager-reads.md).
 
 Nobody writes through the API. The doors are the only way in.
 
@@ -285,10 +287,10 @@ Then deploy the previous `sync-rules.yaml` (without `my_visit_notes`), and follo
 
 ## Tests
 
-- `visit_notes_test.sql` (75): both tables' protection, links and checks (the character and byte limits, control characters counted as sent), the guards, who sees what, no direct writes.
+- `visit_notes_test.sql` (82): both tables' protection, links and checks (the character and byte limits, control characters counted as sent), the guards, who sees what (directly and through `read_visit`), no direct writes.
 - `visit_note_upload_test.sql` (71): the note door, corrections and the current notes, every reason code and error, words kept or removed, the limit of 500, accept, dismiss, who may decide.
-- `visit_event_extras_test.sql` (29): one event door with 13 values, older 10-value calls unchanged, the clean-up, held and accepted extras, who reads them, never published.
-- `visit_note_rules_test.sql` (18): a note does not block cancelling, erasure removes notes and extras and leaves no words, and the dismiss-note rule for events and answers.
+- `visit_event_extras_test.sql` (30): one event door with 13 values, older 10-value calls unchanged, the clean-up, held and accepted extras, who reads them, never published.
+- `visit_note_rules_test.sql` (19): a note does not block cancelling, erasure removes notes and extras and leaves no words, and the dismiss-note rule for events and answers.
 - `visit_notes_isolation_test.sql` (2): both doors refuse to run outside READ COMMITTED.
 - Changed: `held_record_decisions_test.sql` (D01 and D02 dismiss a probe note without a note; new D12 proves the refusal), `visit_event_upload_test.sql` (P01 names the new signature), `visit_events_test.sql` (G03 truncates with cascade, since the extras point at events).
-- Guards: `carer_attack_test.sql` (rows for both tables, F01 now 25 functions, new F29: no sending a note as a colleague), `sync_guard_test.sql` (S04, S07 now names `visit_event_extras`, new S14: the 9 published columns of `visit_notes`; S10 unchanged), `sync_probe_test.sql` B01.
+- Guards: `carer_attack_test.sql` (rows for both tables, F01 25 functions at Task 18b, new F29: no sending a note as a colleague), `sync_guard_test.sql` (S04, S07 now names `visit_event_extras`, new S14: the 9 published columns of `visit_notes`; S10 unchanged), `sync_probe_test.sql` B01.

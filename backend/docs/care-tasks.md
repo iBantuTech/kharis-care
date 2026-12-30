@@ -102,15 +102,17 @@ select r.*
  limit 1;
 ```
 
+In the database this rule lives in one place, the view `private.current_task_results` (migration 39). `read_visit` marks the answer that counts with `is_current`.
+
 ## Who can read what, through the API
 
 | Who | `client_tasks` | `visit_tasks` | `visit_task_results` |
 |---|---|---|---|
-| Active coordinator, manager, admin | the whole agency | the whole agency | the whole agency |
-| Active carer | nothing | the tasks of their own visits | only the answers they wrote |
+| Any active member, directly from the tables | nothing (permission denied) | the tasks of the visits assigned to them | only the answers they wrote |
+| Active coordinator, manager, admin, through the functions | the whole agency (`read_client`) | the whole agency (`read_visit`) | the whole agency (`read_visit`) |
 | Deactivated members, other agencies, platform staff, `anon` | nothing | nothing | nothing |
 
-Looking is not logged; only changes are (decided by the user on 2026-12-21).
+Since migration 41 managers read these tables only through the functions, and **each view is logged** (decided by the user on 2026-12-21, Spec 7.2): [manager-reads.md](manager-reads.md).
 
 ## Who can change tasks
 
@@ -341,7 +343,7 @@ Then deploy the previous `sync-rules.yaml` (without `my_visit_tasks` and `my_vis
 
 ## Tests
 
-- `care_tasks_test.sql` (94): the three tables' protection, links and checks, the guards, and who sees what.
+- `care_tasks_test.sql` (103): the three tables' protection, links and checks, the guards, and who sees what (directly and through the functions).
 - `care_task_functions_test.sql` (62): the managers' functions and `add_visit`: who may call them, every refusal, which visits change, and the audit events (K03: never a label).
 - `task_result_upload_test.sql` (69): the upload door, corrections and the current answer, every reason code and error, the limit of 500, accept, dismiss, and who may decide.
 - `task_result_rules_test.sql` (29): cancelling, erasing, and a phone that sends afterwards.
