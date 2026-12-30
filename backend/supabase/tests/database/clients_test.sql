@@ -3,7 +3,7 @@
 -- Rules: backend/docs/clients.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(50);
+select plan(61);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -114,6 +114,19 @@ $$;
 -- How many clients a signed-in user sees through the API.
 create function pg_temp.seen(n text) returns text language sql as $$
   select pg_temp.q_as('authenticated', pg_temp.u(n), 'select count(*)::text from public.clients')
+$$;
+
+-- What a signed-in user gets from the logged function (migration 39): the names
+-- on the list, or the words of the refusal.
+create function pg_temp.listed(n text) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n),
+    'select string_agg(c.v ->> ''display_name'', '', '' order by c.o) '
+    'from jsonb_array_elements(public.list_clients() -> ''clients'') with ordinality c(v, o)')
+$$;
+-- The name read_client gives, or the words of the refusal.
+create function pg_temp.opened(n text, client text) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n),
+    format('select public.read_client(%L) #>> ''{client,display_name}''', pg_temp.u(client)))
 $$;
 
 -- ===== Fake data =====
@@ -308,26 +321,63 @@ update public.clients set updated_at = '2000-01-01' where id = pg_temp.u('kb');
 select is((select c.updated_at from public.clients c where c.id = pg_temp.u('kb')), now(),
   'U01 updated_at is stamped by the trigger, not by the writer');
 
--- ===== V01-V12: who sees what =====
-select is(pg_temp.seen('a'), 'ok:4', 'V01 the owner sees all four of the agency''s clients');
-select is(pg_temp.seen('p'), 'ok:4', 'V02 an admin sees all of the agency''s clients');
-select is(pg_temp.seen('b'), 'ok:4', 'V03 a manager sees all clients, including another manager''s branch');
-select is(pg_temp.seen('c'), 'ok:4', 'V04 the other manager sees all clients too');
-select is(pg_temp.seen('b1'), 'ok:4', 'V05 a coordinator sees all of the agency''s clients');
+-- ===== V01-V23: who sees what =====
+-- Nobody reads the table directly since migration 41, a refusal and not an empty
+-- list. Each check has a twin that asks the same through the logged functions.
+select is(pg_temp.seen('a'), 'error:permission denied for table clients',
+  'V01 the owner cannot read clients directly');
+select is(pg_temp.listed('a'), 'ok:Client KB, Client KB1, Client KB3, Client KC1',
+  'V13 the owner gets all four of the agency''s clients from list_clients');
+select is(pg_temp.seen('p'), 'error:permission denied for table clients',
+  'V02 an admin cannot read clients directly');
+select is(pg_temp.listed('p'), 'ok:Client KB, Client KB1, Client KB3, Client KC1',
+  'V14 an admin gets all four from list_clients');
+select is(pg_temp.seen('b'), 'error:permission denied for table clients',
+  'V03 a manager cannot read clients directly');
+select is(pg_temp.listed('b'), 'ok:Client KB, Client KB1, Client KB3, Client KC1',
+  'V15 a manager gets all four, another manager''s branch included');
+select is(pg_temp.seen('c'), 'error:permission denied for table clients',
+  'V04 the other manager cannot read clients directly');
+select is(pg_temp.listed('c'), 'ok:Client KB, Client KB1, Client KB3, Client KC1',
+  'V16 the other manager gets all four too');
+select is(pg_temp.seen('b1'), 'error:permission denied for table clients',
+  'V05 a coordinator cannot read clients directly');
+select is(pg_temp.listed('b1'), 'ok:Client KB, Client KB1, Client KB3, Client KC1',
+  'V17 a coordinator gets all four');
 select is(pg_temp.q_as('authenticated', pg_temp.u('c1'),
     format('select count(*)::text from public.clients where id = %L', pg_temp.u('kb1'))),
-  'ok:1',
-  'V06 a coordinator sees a client of a sibling branch');
-select is(pg_temp.seen('b1k'), 'ok:0', 'V07 a carer sees no clients');
-select is(pg_temp.seen('b2'), 'ok:0', 'V08 a deactivated member sees no clients');
-select is(pg_temp.seen('x'), 'ok:1', 'V09 another agency''s owner sees only their own client');
+  'error:permission denied for table clients',
+  'V06 a coordinator cannot read a client of a sibling branch directly');
+select is(pg_temp.opened('c1', 'kb1'), 'ok:Client KB1',
+  'V18 a coordinator opens a client of a sibling branch with read_client');
+select is(pg_temp.seen('b1k'), 'error:permission denied for table clients',
+  'V07 a carer cannot read clients directly');
+select is(pg_temp.listed('b1k') || ' / ' || pg_temp.opened('b1k', 'kb1'),
+  'error:Your role cannot see this / error:Your role cannot see this',
+  'V19 a carer gets no clients from the functions, not even in their own branch');
+select is(pg_temp.seen('b2'), 'error:permission denied for table clients',
+  'V08 a deactivated member cannot read clients directly');
+select is(pg_temp.listed('b2') || ' / ' || pg_temp.opened('b2', 'kb1'),
+  'error:Your access changed while this request was running / error:Your access changed while this request was running',
+  'V20 a deactivated member gets no clients from the functions');
+select is(pg_temp.seen('x'), 'error:permission denied for table clients',
+  'V09 another agency''s owner cannot read clients directly');
+select is(pg_temp.listed('x'), 'ok:Client KX',
+  'V21 another agency''s owner gets only their own client from list_clients');
 select is(pg_temp.q_as('authenticated', pg_temp.u('x1'),
     format('select count(*)::text from public.clients where agency_id = %L', pg_temp.u('agencyA'))),
-  'ok:0',
-  'V10 another agency''s coordinator sees none of Agency A''s clients');
+  'error:permission denied for table clients',
+  'V10 another agency''s coordinator cannot read Agency A''s clients directly');
+select is(pg_temp.listed('x1') || ' / ' || pg_temp.opened('x1', 'kb1'),
+  'ok:Client KX / error:You cannot see this client',
+  'V22 another agency''s coordinator gets none of Agency A''s clients from the functions');
 select ok(pg_temp.q_as('anon', null, 'select count(*)::text from public.clients') like '%permission denied%',
   'V11 anon sees nothing');
-select is(pg_temp.seen('ps'), 'ok:0', 'V12 platform staff see no clients');
+select is(pg_temp.seen('ps'), 'error:permission denied for table clients',
+  'V12 platform staff cannot read clients directly');
+select is(pg_temp.listed('ps') || ' / ' || pg_temp.opened('ps', 'kb1'),
+  'error:You are not a member of an agency / error:You are not a member of an agency',
+  'V23 platform staff get no clients from the functions');
 
 select * from finish();
 rollback;

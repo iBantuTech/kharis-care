@@ -5,7 +5,7 @@
 -- Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(106);
+select plan(108);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -644,19 +644,23 @@ select is(pg_temp.dis('k', 'b2'), 'ok:1',
 select is(pg_temp.acc('k', 'b3'), 'ok:1',
   'B06 an event for the author''s own visit needs only someone above the author');
 
--- ===== R01-R02: the client link of a held record =====
+-- ===== R01-R03: the client link of a held record =====
 select is(
   pg_temp.q_as('authenticated', pg_temp.u('c1'), 'select client_id::text from public.held_records limit 1')
   || ' | '
   || pg_temp.q_as('authenticated', pg_temp.u('k'), 'select client_id::text from public.held_records limit 1'),
   'error:permission denied for table held_records | error:permission denied for table held_records',
-  'R01 nobody signed in can read which client it is linked to');
+  'R01 nobody signed in can read, directly from the table, which client it is linked to');
 select is(pg_temp.q_as('authenticated', pg_temp.u('k'),
     format('select payload->>''visit_id'' from public.held_records where record_id = %L', pg_temp.u('b2'))),
+  'ok:',
+  'R02 a coordinator cannot read directly what a carer sent (since migration 41)');
+select is(pg_temp.q_as('authenticated', pg_temp.u('k'),
+    format('select public.read_held_record(%L) #>> ''{payload,visit_id}''', pg_temp.hid('b2'))),
   'ok:' || pg_temp.u('c3w2'),
-  'R02 a coordinator still reads what was sent');
+  'R03 a coordinator still reads what was sent, through read_held_record');
 
--- ===== V01-V04: who sees an accepted event =====
+-- ===== V01-V05: who sees an accepted event =====
 select is(pg_temp.q_as('authenticated', pg_temp.u('c1'),
     format('select count(*)::text from public.visit_events where id = %L', pg_temp.u('w1'))),
   'ok:1',
@@ -667,8 +671,13 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('c2'),
   'V02 the colleague whose visit it was does not');
 select is(pg_temp.q_as('authenticated', pg_temp.u('k'),
     format('select count(*)::text from public.visit_events where id = %L', pg_temp.u('w1'))),
+  'ok:0',
+  'V03 the coordinator does not, directly from the table');
+select is(pg_temp.q_as('authenticated', pg_temp.u('k'), format(
+    'select count(*)::text from jsonb_array_elements(public.read_visit(%L) -> ''events'') e where e ->> ''id'' = %L',
+    pg_temp.u('c2v1'), pg_temp.u('w1'))),
   'ok:1',
-  'V03 the coordinator sees it');
+  'V05 the coordinator sees it through read_visit');
 select is(pg_temp.q_as('authenticated', pg_temp.u('cd'),
     'select count(*)::text from public.visit_events'),
   'ok:0',

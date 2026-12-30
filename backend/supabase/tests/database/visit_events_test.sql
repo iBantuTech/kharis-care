@@ -3,7 +3,7 @@
 -- Rules: backend/docs/visits.md. Fake data only. Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(52);
+select plan(57);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -119,6 +119,19 @@ $$;
 -- How many events a signed-in user sees through the API.
 create function pg_temp.seen(n text) returns text language sql as $$
   select pg_temp.q_as('authenticated', pg_temp.u(n), 'select count(*)::text from public.visit_events')
+$$;
+
+-- What a signed-in user gets from read_visit (migration 39, logged) of some
+-- visits: the ids of one part ('events' or 'notes'), or the words of the refusal.
+create function pg_temp.opened(n text, visits text[], part text) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n), format(
+    'select string_agg(x ->> ''id'', '' '' order by x ->> ''id'') '
+    'from unnest(%L::uuid[]) v, jsonb_array_elements(public.read_visit(v) -> %L) x',
+    (select array_agg(pg_temp.u(s)) from unnest(visits) s), part))
+$$;
+-- The answer opened() must give for these rows.
+create function pg_temp.these(names text[]) returns text language sql immutable as $$
+  select 'ok:' || string_agg(pg_temp.u(s)::text, ' ' order by pg_temp.u(s)::text) from unnest(names) s
 $$;
 
 -- ===== Fake data =====
@@ -304,10 +317,18 @@ select is(pg_temp.exec_as('authenticated', pg_temp.u('a'), pg_temp.del_marked('c
   'error:permission denied for table visit_events',
   'G08 the owner cannot delete an event, even with the marker');
 
--- ===== R01-R14: who sees what =====
-select is(pg_temp.seen('a'), 'ok:3', 'R01 the owner sees all 3 of the agency''s events');
-select is(pg_temp.seen('m'), 'ok:3', 'R02 the manager sees all 3 of the agency''s events');
-select is(pg_temp.seen('k'), 'ok:3', 'R03 the coordinator sees all 3 of the agency''s events');
+-- ===== R01-R19: who sees what =====
+-- Directly from the table everybody reads only their own (since migration 41).
+-- Managers get the rest from read_visit, which is logged.
+select is(pg_temp.seen('a'), 'ok:0', 'R01 the owner, with no event of their own, reads none directly');
+select is(pg_temp.opened('a', array['vA1', 'vA2'], 'events'), pg_temp.these(array['eA1', 'eA2', 'eA3']),
+  'R15 the owner gets all 3 of the agency''s events from read_visit');
+select is(pg_temp.seen('m'), 'ok:0', 'R02 the manager, with no event of their own, reads none directly');
+select is(pg_temp.opened('m', array['vA1', 'vA2'], 'events'), pg_temp.these(array['eA1', 'eA2', 'eA3']),
+  'R16 the manager gets all 3 of the agency''s events from read_visit');
+select is(pg_temp.seen('k'), 'ok:0', 'R03 the coordinator, with no event of their own, reads none directly');
+select is(pg_temp.opened('k', array['vA1', 'vA2'], 'events'), pg_temp.these(array['eA1', 'eA2', 'eA3']),
+  'R17 the coordinator gets all 3 of the agency''s events from read_visit');
 select is(pg_temp.seen('c1'), 'ok:2', 'R04 Carer 1 sees exactly their own 2 events');
 select is(pg_temp.seen('c2'), 'ok:1', 'R05 Carer 2 sees exactly their own 1 event');
 select is(pg_temp.q_as('authenticated', pg_temp.u('c2'),
@@ -319,7 +340,10 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('bc'),
     format('select count(*)::text from public.visit_events where agency_id = %L', pg_temp.u('agencyA'))),
   'ok:0',
   'R08 Agency B''s carer sees none of Agency A''s events');
-select is(pg_temp.seen('bk'), 'ok:1', 'R09 Agency B''s coordinator sees only Agency B''s event');
+select is(pg_temp.seen('bk'), 'ok:0', 'R09 Agency B''s coordinator, with no event of their own, reads none directly');
+select is(pg_temp.opened('bk', array['vB1'], 'events') || ' / ' || pg_temp.opened('bk', array['vA1'], 'events'),
+  pg_temp.these(array['eB1']) || ' / error:You cannot see this visit',
+  'R18 Agency B''s coordinator gets only Agency B''s event from read_visit');
 select is(pg_temp.seen('ps'), 'ok:0', 'R10 platform staff see no events through the API');
 select matches(pg_temp.q_as('anon', null, 'select count(*)::text from public.visit_events'),
   '^error:permission denied',
@@ -333,8 +357,10 @@ end $$;
 select is(pg_temp.seen('c1'), 'ok:0', 'R12 the deactivated Carer 1 sees no events');
 select is(pg_temp.q_as('authenticated', pg_temp.u('k'),
     format('select count(*)::text from public.visit_events where membership_id = %L', pg_temp.mid('c1'))),
-  'ok:2',
-  'R13 the coordinator still sees the deactivated Carer 1''s 2 events');
+  'ok:0',
+  'R13 the coordinator reads none of the deactivated Carer 1''s events directly');
+select is(pg_temp.opened('k', array['vA1'], 'events'), pg_temp.these(array['eA1', 'eA2']),
+  'R19 the coordinator still gets the deactivated Carer 1''s 2 events from read_visit');
 
 do $$
 begin

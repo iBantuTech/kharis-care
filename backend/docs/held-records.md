@@ -26,7 +26,7 @@ Three places take part:
 | `target_table` | Which kind of record it is: `sync_probe`, `visit_events`, `visit_task_results` or `visit_notes`. |
 | `record_id` | The record's own id, made on the phone. |
 | `payload` | The record exactly as the phone sent it (a JSON object, at most 4,096 bytes). One exception: when the visit is not known, a visit event is kept without its location, and any text that is not one of our codes is left out (below). Emptied only by erasure. |
-| `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event or a task answer: the visit's client, whenever the visit is known. **Signed-in users cannot read this column** (migration 27): an author could otherwise learn the client of a colleague's visit. |
+| `client_id` | The client the record is about, so erasure can find it. Always empty for the probe. For a visit event or a task answer: the visit's client, whenever the visit is known. **Signed-in users cannot read this column** (migration 27): an author could otherwise learn the client of a colleague's visit. The audit event `held_record.viewed` may name the client; that is safe, because anyone who can see another person's event is a coordinator or above, and they may see all the agency's clients anyway. |
 | `reason_code` | Why it was held (below). |
 | `status` | `held`, `accepted` or `dismissed`. Starts as `held`. |
 | `received_at` | When the server first received it. |
@@ -158,9 +158,10 @@ Accept and dismiss follow the usual fencing pattern (see [schema-map.md](schema-
 
 ## Who can see held records
 
-- An active member sees their own held records and those of **everyone beneath them** in the staff tree (`private.my_team_ids()`). Visibility follows the tree as it is now.
+- **Directly from the table,** an active member sees only the records they sent themselves (since migration 41).
+- **People strictly above the author,** coordinators included, use `list_held_records` and `read_held_record` (migration 40). These are exactly the people who can decide the record. Each view is logged: [manager-reads.md](manager-reads.md). Visibility follows the tree as it is now.
 - Peers, people lower down, other branches, other agencies, deactivated members, platform staff and `anon` see nothing.
-- They read every column except `client_id` (see the table above). A query with `select *` is therefore refused: name the columns.
+- Nobody signed in can read `client_id` (see the table above), and neither function returns it. A query with `select *` is therefore refused: name the columns.
 - A deactivated author sees nothing from the server. Their phone keeps its own copy (Part B).
 - The service role and the SQL editor can read everything.
 - Nobody writes to the table through the API, the service role included.
@@ -230,19 +231,35 @@ The note is optional for every reason, and a blank one is saved as none. An eras
 
 ### Deciding from the SQL editor (until there are screens)
 
-Both functions need a signed-in person; there is no operator path. Run them as the person who is deciding, **with their agreement**, because the audit log names them:
+Both functions need a signed-in person; there is no operator path. Run them as the person who is deciding, **with their agreement**, because the audit log names them.
+
+**The waiting records, oldest first** (at most 200). `commit` keeps the log row of the view:
 
 ```sql
 begin;
 select set_config('request.jwt.claims',
   json_build_object('sub', '<their user id>', 'role', 'authenticated')::text, true);
 set local role authenticated;
-select id, membership_id, reason_code, received_at, payload
-  from public.held_records where status = 'held' order by received_at;
+select r ->> 'held_id' as held_id, r ->> 'author_name' as author,
+       r ->> 'target_table' as kind, r ->> 'reason_code' as reason, r ->> 'received_at' as received_at
+  from jsonb_array_elements(public.list_held_records() -> 'records') r;
 commit;
 ```
 
-To decide, use the same block with one of these in place of the `select id, ...`:
+**One record with its content:** the same block with this in place of the last `select`:
+
+```sql
+select jsonb_pretty(public.read_held_record('<held id>'));
+```
+
+*On hosted, until migrations 39 to 41 are pushed,* these functions do not exist. Use this in place of the last `select`; after the push it shows only the person's own records:
+
+```sql
+select id, membership_id, reason_code, received_at, payload
+  from public.held_records where status = 'held' order by received_at;
+```
+
+**To decide,** use the same block with one of these in place of the last `select`:
 
 ```sql
 select public.accept_held_record('<held id>');
@@ -298,11 +315,12 @@ The full checklist is in [sync-probe.md](sync-probe.md). For held records, that 
 
 ## Tests
 
-- `held_records_test.sql` (87): protection, row checks, the upload door, the limits, and who sees what.
+- `held_records_test.sql` (94): protection, row checks, the upload door, the limits, and who sees what (directly and through the functions).
+- `held_record_reads_test.sql` (55): `list_held_records` and `read_held_record`, see [manager-reads.md](manager-reads.md).
 - `held_record_decisions_test.sql` (75): accept, dismiss (D12: no note for a probe note, which has no client), decided once, who can decide, the fence (its exception, and the shelf), and erasure.
 - `held_records_isolation_test.sql` (3): the three functions refuse to run outside READ COMMITTED.
-- `visit_event_upload_test.sql` (106) and `visit_events_isolation_test.sql` (1): the same for visit events.
+- `visit_event_upload_test.sql` (108) and `visit_events_isolation_test.sql` (1): the same for visit events.
 - `visit_event_rules_test.sql` (30): held visit events and erasure, among others.
 - `task_result_upload_test.sql` (69): the same for task answers, with corrections and the limit of 500. `task_result_rules_test.sql` (29): held answers and erasure, among others.
-- `visit_note_upload_test.sql` (71), `visit_notes_isolation_test.sql` (2) and `visit_note_rules_test.sql` (18): the same for visit notes, and the dismiss-note rule for events and answers.
+- `visit_note_upload_test.sql` (71), `visit_notes_isolation_test.sql` (2) and `visit_note_rules_test.sql` (19): the same for visit notes, and the dismiss-note rule for events and answers.
 - `carer_attack_test.sql` (F01, F24 to F29) and `sync_guard_test.sql` (S07) guard the table and its functions.

@@ -444,14 +444,21 @@ npx expo start --dev-client --localhost --max-workers 2 --clear
 
 ```sql
 begin;
-select set_config('request.jwt.claims', json_build_object(
-  'sub', (select id from auth.users where email = 'owner.b@test.local'),
-  'role', 'authenticated')::text, true);
+select
+  set_config('test.carer', (select m.id::text from public.memberships m
+    join auth.users u on u.id = m.user_id where u.email = 'carer.b@test.local'), true),
+  set_config('test.client', (select c.id::text from public.clients c
+    join public.memberships m on m.agency_id = c.agency_id
+    join auth.users u on u.id = m.user_id
+   where u.email = 'owner.b@test.local' and c.display_name = 'Test Client B2'), true),
+  set_config('request.jwt.claims', json_build_object(
+    'sub', (select id from auth.users where email = 'owner.b@test.local'),
+    'role', 'authenticated')::text, true);
 set local role authenticated;
 
 select set_config('test.cancelled', public.add_visit(
-  (select c.id from public.clients c where c.display_name = 'Test Client B2'),
-  (select v.assigned_member_id from public.visits v limit 1),
+  current_setting('test.client')::uuid,
+  current_setting('test.carer')::uuid,
   date_trunc('minute', now()) - interval '10 min',
   date_trunc('minute', now()) + interval '3 hours')::text, true);
 select public.cancel_visit(current_setting('test.cancelled')::uuid, 'client_cancelled');
@@ -464,8 +471,8 @@ select checks,
        to_char((date_trunc('minute', now()) + starts_in) at time zone 'Africa/Harare',
                'Dy HH24:MI') as starts,
        public.add_visit(
-         (select c.id from public.clients c where c.display_name = 'Test Client B2'),
-         (select v.assigned_member_id from public.visits v limit 1),
+         current_setting('test.client')::uuid,
+         current_setting('test.carer')::uuid,
          date_trunc('minute', now()) + starts_in,
          date_trunc('minute', now()) + ends_in) as visit_id
   from plan

@@ -11,7 +11,7 @@
 -- the race itself.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(87);
+select plan(94);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -131,6 +131,14 @@ $$;
 create function pg_temp.vis(who text, rid text) returns text language sql as $$
   select pg_temp.q_as('authenticated', pg_temp.u(who), format(
     'select count(*)::text from public.held_records where record_id = %L', pg_temp.u(rid)))
+$$;
+
+-- Open a held record with read_held_record (migration 40, logged): 'ok:<the
+-- phone's record id>' or the words of the refusal.
+create function pg_temp.opens(who text, rid text) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(who), format(
+    'select public.read_held_record(%L) ->> ''record_id''',
+    (select h.id from public.held_records h where h.record_id = pg_temp.u(rid))))
 $$;
 
 -- ===== Fake data =====
@@ -516,25 +524,39 @@ select is((select string_agg(h.status || '=' || n, ',' order by h.status)
   'dismissed=1,held=100',
   'M05 k3 has exactly 100 held and 1 dismissed');
 
--- ===== V01-V13: who sees what =====
+-- ===== V01-V20: who sees what =====
+-- Directly from the table everybody reads only their own held records (since
+-- migration 41). People above the author open them with read_held_record.
 select is(pg_temp.submit('co', pg_temp.u('rec-v01'), ''), 'ok:held/invalid_record',
   'V01 (setup) a coordinator''s empty note is held');
-select is(pg_temp.vis('co', 'rec-s07'), 'ok:1',
-  'V02 the author''s coordinator sees the deactivated author''s held note');
-select is(pg_temp.vis('m', 'rec-s07'), 'ok:1',
-  'V03 the manager above sees it');
-select is(pg_temp.vis('a', 'rec-s07'), 'ok:1',
-  'V04 the owner sees it');
+select is(pg_temp.vis('co', 'rec-s07'), 'ok:0',
+  'V02 the author''s coordinator cannot read the deactivated author''s held note directly');
+select is(pg_temp.opens('co', 'rec-s07'), 'ok:' || pg_temp.u('rec-s07'),
+  'V14 the author''s coordinator opens it with read_held_record');
+select is(pg_temp.vis('m', 'rec-s07'), 'ok:0',
+  'V03 the manager above cannot read the deactivated author''s held note directly');
+select is(pg_temp.opens('m', 'rec-s07'), 'ok:' || pg_temp.u('rec-s07'),
+  'V15 the manager above opens it with read_held_record');
+select is(pg_temp.vis('a', 'rec-s07'), 'ok:0',
+  'V04 the owner cannot read the deactivated author''s held note directly');
+select is(pg_temp.opens('a', 'rec-s07'), 'ok:' || pg_temp.u('rec-s07'),
+  'V16 the owner opens it with read_held_record');
 select is(pg_temp.vis('co2', 'rec-s07'), 'ok:0',
   'V05 a peer coordinator in another branch does not');
+select is(pg_temp.opens('co2', 'rec-s07'), 'error:You cannot see this record',
+  'V17 nor can they open it with read_held_record');
 select is(pg_temp.vis('k1', 'rec-s07'), 'ok:0',
   'V06 a peer carer does not');
+select is(pg_temp.opens('k1', 'rec-s07'), 'error:Your role cannot see this',
+  'V18 nor can they open it with read_held_record');
 select is(pg_temp.q_as('authenticated', pg_temp.u('kd'), 'select count(*)::text from public.held_records'),
   'ok:0',
   'V07 the deactivated author sees nothing from the server');
 select is(pg_temp.q_as('authenticated', pg_temp.u('b'), 'select count(*)::text from public.held_records'),
   'ok:0',
   'V08 another agency''s owner sees nothing');
+select is(pg_temp.opens('b', 'rec-s07'), 'error:You cannot see this record',
+  'V19 nor can they open it with read_held_record');
 select is(pg_temp.q_as('authenticated', pg_temp.u('ps'), 'select count(*)::text from public.held_records'),
   'ok:0',
   'V09 platform staff see nothing through the API');
@@ -547,8 +569,11 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('k1'), format(
   'ok:0/7',
   'V11 an active carer sees only their own held notes (7)');
 select is(pg_temp.vis('co', 'rec-v01') || pg_temp.vis('k1', 'rec-v01') || pg_temp.vis('m', 'rec-v01'),
-  'ok:1ok:0ok:1',
-  'V12 a coordinator''s held note: the coordinator and the manager see it, their carer does not');
+  'ok:1ok:0ok:0',
+  'V12 a coordinator''s held note: only the coordinator reads it directly, their carer and the manager do not');
+select is(pg_temp.opens('m', 'rec-v01') || ' / ' || pg_temp.opens('co', 'rec-v01') || ' / ' || pg_temp.opens('k1', 'rec-v01'),
+  'ok:' || pg_temp.u('rec-v01') || ' / error:You cannot see this record / error:Your role cannot see this',
+  'V20 with read_held_record the manager opens it; the author and their carer do not');
 select is(pg_temp.q_as('authenticated', pg_temp.u('m'), format(
     'select count(*)::text from public.audit_events '
     'where action = ''held_record.created'' and actor_membership_id = %L', pg_temp.mid('kd'))),

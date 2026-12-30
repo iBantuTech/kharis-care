@@ -4,7 +4,7 @@
 -- Everything rolls back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(75);
+select plan(82);
 
 -- ===== Temporary helpers (they disappear when the test ends) =====
 -- Fake, deterministic ids from a short name.
@@ -128,6 +128,35 @@ $$;
 create function pg_temp.seen(n text, tbl text) returns text language sql as $$
   select pg_temp.q_as('authenticated', pg_temp.u(n),
     format('select count(*)::text from public.%I', tbl))
+$$;
+
+-- What a signed-in user gets from read_visit (migration 39, logged) of some
+-- visits: the ids of one part ('events' or 'notes'), or the words of the refusal.
+create function pg_temp.opened(n text, visits text[], part text) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n), format(
+    'select string_agg(x ->> ''id'', '' '' order by x ->> ''id'') '
+    'from unnest(%L::uuid[]) v, jsonb_array_elements(public.read_visit(v) -> %L) x',
+    (select array_agg(pg_temp.u(s)) from unnest(visits) s), part))
+$$;
+-- The answer opened() must give for these rows.
+create function pg_temp.these(names text[]) returns text language sql immutable as $$
+  select 'ok:' || string_agg(pg_temp.u(s)::text, ' ' order by pg_temp.u(s)::text) from unnest(names) s
+$$;
+
+-- The extras a signed-in user gets from read_visit (migration 39, logged) of some
+-- visits: 'event/device/reason/mock' for each event that has any.
+create function pg_temp.opened_extras(n text, visits uuid[]) returns text language sql as $$
+  select pg_temp.q_as('authenticated', pg_temp.u(n), format(
+    'select string_agg(concat_ws(''/'', x ->> ''id'', coalesce(x ->> ''device_id'', ''-''), '
+    'coalesce(x ->> ''location_reason'', ''-''), coalesce(x ->> ''is_mock'', ''-'')), '' '' order by x ->> ''id'') '
+    'from unnest(%L::uuid[]) v, jsonb_array_elements(public.read_visit(v) -> ''events'') x '
+    'where coalesce(x ->> ''device_id'', x ->> ''location_reason'', x ->> ''is_mock'') is not null', visits))
+$$;
+-- The same from the table itself, for a whole agency.
+create function pg_temp.all_extras(agency text) returns text language sql stable as $$
+  select 'ok:' || string_agg(concat_ws('/', x.event_id, coalesce(x.device_id::text, '-'), coalesce(x.location_reason, '-'),
+                                       coalesce(x.is_mock::text, '-')), ' ' order by x.event_id::text)
+    from public.visit_event_extras x where x.agency_id = pg_temp.u(agency)
 $$;
 
 -- ===== Fake data =====
@@ -396,10 +425,18 @@ select is(pg_temp.exec_as('service_role', null, pg_temp.del_marked('clA', 'visit
   'error:permission denied for table visit_event_extras',
   'G14 the service role cannot delete extras, even with the marker');
 
--- ===== R01-R18: who sees what =====
-select is(pg_temp.seen('a', 'visit_notes'), 'ok:3', 'R01 the owner sees all 3 of the agency''s notes');
-select is(pg_temp.seen('m', 'visit_notes'), 'ok:3', 'R02 the manager sees all 3 of the agency''s notes');
-select is(pg_temp.seen('k', 'visit_notes'), 'ok:3', 'R03 the coordinator sees all 3 of the agency''s notes');
+-- ===== R01-R25: who sees what =====
+-- Directly from the table everybody reads only their own (since migration 41).
+-- Managers get the rest from read_visit, which is logged.
+select is(pg_temp.seen('a', 'visit_notes'), 'ok:0', 'R01 the owner, with no note of their own, reads none directly');
+select is(pg_temp.opened('a', array['vA1', 'vA2'], 'notes'), pg_temp.these(array['nA1', 'nA2', 'nA3']),
+  'R19 the owner gets all 3 of the agency''s notes from read_visit');
+select is(pg_temp.seen('m', 'visit_notes'), 'ok:0', 'R02 the manager, with no note of their own, reads none directly');
+select is(pg_temp.opened('m', array['vA1', 'vA2'], 'notes'), pg_temp.these(array['nA1', 'nA2', 'nA3']),
+  'R20 the manager gets all 3 of the agency''s notes from read_visit');
+select is(pg_temp.seen('k', 'visit_notes'), 'ok:0', 'R03 the coordinator, with no note of their own, reads none directly');
+select is(pg_temp.opened('k', array['vA1', 'vA2'], 'notes'), pg_temp.these(array['nA1', 'nA2', 'nA3']),
+  'R21 the coordinator gets all 3 of the agency''s notes from read_visit');
 select is(pg_temp.seen('c1', 'visit_notes'), 'ok:2', 'R04 Carer 1 sees exactly their own 2 notes');
 select is(pg_temp.seen('c2', 'visit_notes'), 'ok:1', 'R05 Carer 2 sees exactly their own 1 note');
 select is(pg_temp.q_as('authenticated', pg_temp.u('c2'),
@@ -410,13 +447,19 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('bc'),
     format('select count(*)::text from public.visit_notes where agency_id = %L', pg_temp.u('agencyA'))),
   'ok:0',
   'R07 Agency B''s carer sees none of Agency A''s notes');
-select is(pg_temp.seen('bk', 'visit_notes'), 'ok:1', 'R08 Agency B''s coordinator sees only Agency B''s note');
+select is(pg_temp.seen('bk', 'visit_notes'), 'ok:0',
+  'R08 Agency B''s coordinator, with no note of their own, reads none directly');
+select is(pg_temp.opened('bk', array['vB1'], 'notes') || ' / ' || pg_temp.opened('bk', array['vA1'], 'notes'),
+  pg_temp.these(array['nB1']) || ' / error:You cannot see this visit',
+  'R22 Agency B''s coordinator gets only Agency B''s note from read_visit');
 select is(pg_temp.seen('ps', 'visit_notes'), 'ok:0', 'R09 platform staff see no notes through the API');
 select matches(pg_temp.q_as('anon', null, 'select count(*)::text from public.visit_notes'),
   '^error:permission denied',
   'R10 anon cannot read notes');
-select is(pg_temp.seen('k', 'visit_event_extras'), 'ok:2',
-  'R11 the coordinator sees the agency''s 2 rows of extras');
+select is(pg_temp.seen('k', 'visit_event_extras'), 'ok:0',
+  'R11 the coordinator, with no event of their own, reads no extras directly');
+select is(pg_temp.opened_extras('k', array[pg_temp.u('vA1'), pg_temp.u('vA2')]), pg_temp.all_extras('agencyA'),
+  'R23 the coordinator gets the agency''s 2 rows of extras from read_visit');
 select is(pg_temp.seen('c1', 'visit_event_extras'), 'ok:1',
   'R12 Carer 1 sees only the extras of their own event');
 select is(pg_temp.seen('c2', 'visit_event_extras'), 'ok:1',
@@ -425,6 +468,9 @@ select is(pg_temp.q_as('authenticated', pg_temp.u('bk'),
     format('select count(*)::text from public.visit_event_extras where agency_id = %L', pg_temp.u('agencyA'))),
   'ok:0',
   'R14 Agency B''s coordinator sees none of Agency A''s extras');
+select is(pg_temp.opened_extras('bk', array[pg_temp.u('vB1')]) || ' / ' || pg_temp.opened_extras('bk', array[pg_temp.u('vA1')]),
+  pg_temp.all_extras('agencyB') || ' / error:You cannot see this visit',
+  'R24 Agency B''s coordinator gets only Agency B''s extras from read_visit');
 select is(pg_temp.seen('ps', 'visit_event_extras'), 'ok:0', 'R15 platform staff see no extras through the API');
 select matches(pg_temp.q_as('anon', null, 'select count(*)::text from public.visit_event_extras'),
   '^error:permission denied',
@@ -440,8 +486,10 @@ select is(pg_temp.seen('c1', 'visit_notes') || ' ' || pg_temp.seen('c1', 'visit_
   'R17 the deactivated Carer 1 sees no notes and no extras');
 select is(pg_temp.q_as('authenticated', pg_temp.u('k'),
     format('select count(*)::text from public.visit_notes where membership_id = %L', pg_temp.mid('c1'))),
-  'ok:2',
-  'R18 the coordinator still sees the deactivated Carer 1''s 2 notes');
+  'ok:0',
+  'R18 the coordinator reads none of the deactivated Carer 1''s notes directly');
+select is(pg_temp.opened('k', array['vA1'], 'notes'), pg_temp.these(array['nA1', 'nA2']),
+  'R25 the coordinator still gets the deactivated Carer 1''s 2 notes from read_visit');
 
 do $$
 begin
