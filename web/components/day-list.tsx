@@ -8,8 +8,14 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useCallback } from 'react';
 
-import { addVisitAddress, dayAddress, dayInAddress, visitAddress } from '@/lib/addresses';
-import { addDays, isRealDay, longDay, timeRange } from '@/lib/dates';
+import {
+  addVisitAddress,
+  dayAddress,
+  dayInAddress,
+  dayToMoveTo,
+  visitAddress,
+} from '@/lib/addresses';
+import { isRealDay, longDay, timeRange } from '@/lib/dates';
 import type { DayView, DayVisit } from '@/lib/visit-view';
 import { MESSAGES, notesWords, tasksWords, VISIT_STATE_WORDS } from '@/lib/words';
 
@@ -30,11 +36,9 @@ export function DayList() {
   const day = asked === null ? (view.kind === 'data' ? view.data.day : null) : asked;
   const known = isRealDay(day) ? day : null;
 
-  // The address changes at once, the screen a moment later. Reading the address
-  // makes "Next day" pressed twice quickly go two days on.
   function move(count: number) {
-    const from = dayInAddress(window.location.search) ?? known;
-    if (isRealDay(from)) window.history.pushState(null, '', dayAddress(addDays(from, count)));
+    const to = dayToMoveTo(window.location.search, { asked, day: known }, count);
+    if (to !== null) window.history.pushState(null, '', dayAddress(to));
   }
 
   function today() {

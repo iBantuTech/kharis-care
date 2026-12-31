@@ -100,7 +100,6 @@ export function checkTimes(
 ): Checked {
   if (!isRealDay(typed.day)) return refused(MESSAGES.chooseDay);
   if (!isRealClock(typed.start) || !isRealClock(typed.end)) return refused(MESSAGES.chooseTimes);
-  if (typed.start === typed.end) return refused(MESSAGES.sameTimes);
   if (!isRealZone(zone)) return refused(MESSAGES.readFailed);
 
   const starts = momentsOf(typed.day, typed.start, zone);
@@ -109,6 +108,11 @@ export function checkTimes(
   if (start === null) {
     const words = whichTimeWords(typed.start, shortDay(typed.day));
     return { kind: 'ask', about: 'start', clock: typed.start, words };
+  }
+
+  // The same time is no visit. Except from the first 01:30 to the second.
+  if (typed.start === typed.end && (starts.length === 1 || start !== starts[0])) {
+    return refused(MESSAGES.sameTimes);
   }
 
   // An end earlier on the clock is on the next day. Except on the night the

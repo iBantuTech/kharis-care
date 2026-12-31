@@ -196,6 +196,30 @@ function required(name: string, value: string | undefined): string {
   return value;
 }
 
+type TabWindow = EventTarget & { location: { reload(): void } };
+type TabDocument = EventTarget & { hidden: boolean; body: { hidden: boolean } };
+
+// When somebody comes back to this tab, the 30 minutes are looked at in the
+// same moment, not at the next look of activity.ts. For as long as the page is
+// open. The window and the document are passed in, for the tests.
+export function watchTab(
+  signIn: Pick<SignIn<unknown>, 'check' | 'watch'>,
+  tab: TabWindow,
+  page: TabDocument,
+): void {
+  // Another tab signed out or in. Only a hint to look at the store ourselves.
+  tab.addEventListener('storage', () => signIn.check());
+  page.addEventListener('visibilitychange', () => {
+    if (!page.hidden) signIn.watch();
+  });
+  // Back can bring a whole frozen page back, with what was on it.
+  tab.addEventListener('pageshow', (event) => {
+    if (!(event as PageTransitionEvent).persisted) return;
+    page.body.hidden = true;
+    tab.location.reload();
+  });
+}
+
 let one: SignIn<SupabaseClient> | null = null;
 
 // The sign-in of this tab. Only in the browser, after the page has opened.
@@ -219,17 +243,7 @@ export function browserSignIn(): SignIn<SupabaseClient> {
     newName: () => crypto.randomUUID(),
   });
 
-  // Another tab signed out or in. Only a hint to look at the store ourselves.
-  window.addEventListener('storage', () => signIn.check());
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) signIn.watch();
-  });
-  // Back can bring a whole frozen page back, with what was on it.
-  window.addEventListener('pageshow', (event) => {
-    if (!event.persisted) return;
-    document.body.hidden = true;
-    window.location.reload();
-  });
+  watchTab(signIn, window, document);
 
   one = signIn;
   return signIn;

@@ -196,6 +196,25 @@ describe('the clocks go back (31 October 2027)', () => {
     ]);
   });
 
+  it('from the first 01:30 to the second 01:30 is one hour', () => {
+    const asks = times(DAY, '01:30', '01:30');
+    assert.equal(asks.kind === 'ask' && asks.about, 'start');
+    const result = times(DAY, '01:30', '01:30', { whichStart: 'first' });
+    assert.deepEqual(moments(result), ['2027-10-31T00:30:00.000Z', '2027-10-31T01:30:00.000Z']);
+    assert.equal(
+      result.kind === 'ready' && result.line,
+      'Sun 31 Oct 2027, the first 01:30 to the second 01:30, UK time',
+    );
+  });
+
+  it('other equal times are still refused', () => {
+    const refused = { kind: 'refused', words: MESSAGES.sameTimes };
+    assert.deepEqual(times(DAY, '01:30', '01:30', { whichStart: 'second' }), refused);
+    assert.deepEqual(times(DAY, '09:00', '09:00'), refused);
+    assert.deepEqual(times('2027-10-30', '01:30', '01:30'), refused);
+    assert.deepEqual(times('2026-12-30', '09:00', '09:00'), refused);
+  });
+
   it('counts 24 hours in real hours', () => {
     // 08:00 to 07:30 on the clock is 24 and a half hours that night.
     assert.deepEqual(times('2027-10-30', '08:00', '07:30'), {

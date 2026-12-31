@@ -90,7 +90,7 @@ export function problemsIn(file: string, text: string): string[] {
   // The local names of next/link in this file.
   const links = new Set<string>();
   // Next has a function with the same name as our connection to the database.
-  const nextConnection = /import \{ connection \} from ['"]next\/server['"]/.test(text);
+  const nextConnection = source.statements.some(importsNextConnection);
 
   // A name, also as ['name'].
   function checkName(node: ts.Node, name: string): void {
@@ -287,6 +287,19 @@ function isTaken(node: ts.Node): boolean {
   if (ts.isBindingElement(parent)) return true;
   if (!ts.isPropertyAccessExpression(parent) || parent.name !== node) return false;
   return !HAVE_OWN_FROM.includes(parent.expression.getText());
+}
+
+// import { connection } from 'next/server', also among other names. Not under
+// another name, and not only its type.
+function importsNextConnection(node: ts.Statement): boolean {
+  if (!ts.isImportDeclaration(node) || !isLiteral(node.moduleSpecifier)) return false;
+  const { importClause } = node;
+  const names = importClause?.namedBindings;
+  if (node.moduleSpecifier.text !== 'next/server' || importClause?.isTypeOnly) return false;
+  if (names === undefined || !ts.isNamedImports(names)) return false;
+  return names.elements.some(
+    (one) => one.name.text === 'connection' && !one.propertyName && !one.isTypeOnly,
+  );
 }
 
 // <Link ...>, </Link> and the import itself.

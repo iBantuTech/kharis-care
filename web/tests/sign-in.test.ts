@@ -10,7 +10,7 @@ import { beforeEach, describe, it } from 'node:test';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { CURRENT, createSignIn, ENTRY, LAST, type Left, type Store } from '../lib/sign-in.ts';
-import { browserLock, createServer } from '../lib/supabase.ts';
+import { browserLock, createServer, watchTab } from '../lib/supabase.ts';
 import { createFakeServer, type FakeServer } from './fake-server.ts';
 
 const MINUTE = 60_000;
@@ -293,6 +293,23 @@ describe('renewing', () => {
       assert.equal(await show(tab), 'visits of a');
     });
   }
+
+  it('the 30 minutes end during a renewal: no call goes out', async () => {
+    const tab = await signedInTab();
+    letItExpire();
+    const release = server.holdNext('renew');
+    const showing = show(tab);
+    await asked('renew');
+    pass(31 * MINUTE);
+    release();
+    assert.equal(await showing, 'sign_in_ended');
+    assert.equal(server.count('rpc'), 0);
+    assert.equal(stored.size, 0);
+    await wait(LIMITS.signOut * 2);
+    // The old token is dead: only the renewed one can end the session.
+    assert.deepEqual(server.openSessions(), []);
+    assert.deepEqual(tab.left, [{ why: 'idle', adding: false }]);
+  });
 
   // Almost an hour old: the server still takes the old access token.
   const letItNearlyExpire = () => stored.set(ENTRY + stored.get(CURRENT), expired());
@@ -625,6 +642,75 @@ describe('one 30 minutes for all tabs', () => {
     pass(31 * MINUTE);
     assert.equal(await show(tab), 'sign_in_ended');
     assert.equal(server.count('rpc'), 0);
+  });
+});
+
+describe('coming back to a tab', () => {
+  // The browser's side of one tab. done: what happened to the page, in order.
+  function browserOf(tab: Tab) {
+    const done: string[] = [];
+    const body = {
+      set hidden(on: boolean) {
+        done.push(on ? 'hidden' : 'shown');
+      },
+    };
+    const page = Object.assign(new EventTarget(), { hidden: false, body });
+    const view = Object.assign(new EventTarget(), {
+      location: { reload: () => void done.push('loaded again') },
+    });
+    watchTab(tab, view, page);
+    // Signing in has left its own events.
+    tab.events.length = 0;
+    const look = (hidden: boolean) => {
+      page.hidden = hidden;
+      page.dispatchEvent(new Event('visibilitychange'));
+    };
+    const back = (persisted: boolean) =>
+      view.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+    return { done, look, back, storage: () => view.dispatchEvent(new Event('storage')) };
+  }
+
+  it('looked at again after the limit: over in the same moment', async () => {
+    const tab = await signedInTab();
+    const { look } = browserOf(tab);
+    look(true);
+    pass(30 * MINUTE);
+    assert.deepEqual(tab.events, []);
+    // Nothing is waited for between here and the checks.
+    look(false);
+    assert.equal(tab.events[0], 'blank');
+    assert.equal(tab.signedIn(), false);
+    assert.equal(stored.size, 0);
+    await wait(LIMITS.signOut);
+    assert.deepEqual(tab.left, [{ why: 'idle', adding: false }]);
+  });
+
+  it('becoming hidden does nothing, also after the limit', async () => {
+    const tab = await signedInTab();
+    const { look } = browserOf(tab);
+    pass(30 * MINUTE);
+    look(true);
+    assert.deepEqual(tab.events, []);
+    assert.equal(tab.signedIn(), true);
+  });
+
+  it('a frozen page that comes back: hidden first, then loaded again', async () => {
+    const { done, back } = browserOf(await signedInTab());
+    back(false);
+    assert.deepEqual(done, []);
+    back(true);
+    assert.deepEqual(done, ['hidden', 'loaded again']);
+  });
+
+  it('another tab signed out: blank as soon as the store says so', async () => {
+    const tab = await signedInTab();
+    const { storage } = browserOf(tab);
+    storage();
+    assert.deepEqual(tab.events, []);
+    await openTab().signOut();
+    storage();
+    assert.equal(tab.events[0], 'blank');
+    assert.deepEqual(tab.left, [{ why: 'ended', adding: false }]);
   });
 });
 

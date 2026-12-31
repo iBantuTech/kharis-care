@@ -350,7 +350,8 @@ export function createSignIn<C>(parts: Parts<C>, limits = LIMITS_MS): SignIn<C> 
       }
       entry = result;
     }
-    if (!check()) return ended;
+    // The renewal took time: the 30 minutes may have ended meanwhile.
+    if (watch() === 'over') return ended;
     if (connected?.token !== entry.accessToken) {
       connected = { token: entry.accessToken, connection: server.connect(entry.accessToken) };
     }

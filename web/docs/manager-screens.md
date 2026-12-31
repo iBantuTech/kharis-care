@@ -138,7 +138,8 @@ The components have no tests of their own: they were tried in Chrome, and sectio
 - A reload of the page while a visit is being sent loses the result. Look at the list.
 - No check for overlapping visits, and no hour limits (Phase 2).
 - A visit of exactly 24 hours (09:00 to 09:00) cannot be entered.
-- Two clients, or two people, with the same name look the same in the form. To solve before real data.
+- Two clients, or two people, with the same name look the same in the form. A wrong pick sends a carer to the wrong home. Needed before real data, whatever the size of the agency.
+- The list of people comes in rows, and the server cuts it at its row limit (1,000 locally) without saying so. In a team larger than that, deactivated people counted, somebody can be missing. Phase 2: one document from the database, with active people only.
 - The date box follows the browser's language: 1 July can show as 07/01. The line in words is the one to read.
 - The day list does not show that a visit was added late; the visit's own page does.
 
@@ -147,6 +148,7 @@ The components have no tests of their own: they were tried in Chrome, and sectio
 - No answer holds the server's time. "No check-in recorded", "Not started yet", "Updated at" and "This is in the past" use the laptop's clock. Set it automatically.
 - If the laptop's clock is set back during sleep by almost as long as the sleep, the 30 minutes may not notice. The same when the clock is set back and the only open tab is closed.
 - The last activity is written at most once a second.
+- What is on the screen can stay up to 5 seconds after the 30 minutes, and an answer that was already asked for can still appear in that time. A tab that is looked at again, or a page that comes back with Back, is checked at once.
 - A visit from the first 01:30 to the second 01:30, in the night the clocks go back, reads "01:30 to 01:30".
 - A check-in with a year far away (a phone with a broken clock) does not hide the day list, but that visit's own page says "Something went wrong".
 
