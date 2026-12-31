@@ -133,6 +133,8 @@ Who can see the events in the app: the same rule as for every event, the person 
 
 ## Rules for the web app (Task 19b)
 
+How the web app keeps them, and the tests that hold them in place: [web/docs/manager-screens.md](../../web/docs/manager-screens.md), section 3. It uses three of the seven functions so far: `list_visits`, `read_visit` and `list_clients_to_schedule`.
+
 1. **Never read client or care data with the service key.** It skips the log.
 2. **Show a refusal as a refusal, never as an empty list.** "No visits today" when the truth is "you may not see this" is dangerous. An error is an error; only `visits: []` in a good answer means there are none.
 3. Do not read the care tables directly. `clients` and `client_tasks` answer "permission denied"; **the other seven tables answer with only the caller's own rows and no error**, which looks like missing data.
@@ -175,7 +177,7 @@ Not changed, because they hold no client data: `memberships`, `staff_profiles`, 
 - **Not logged:** an operator's reads (service role, SQL editor), a manager's direct reads of their own rows, and phone copies.
 - **How long the views are kept** is not decided: today forever, like every audit event. On the data-protection adviser list, together with what counts as a view.
 - **`list_visits` relies on the 24-hour limit of a visit** to skip old visits quickly. If a visit may ever be longer, that line must change too.
-- **Races are not in the permanent tests.** Checked by hand with two connections on 30 December 2026, except an author who moves to another branch during a held read. The two-connection script must add: the caller deactivated, made a carer or contained during a read; `erase_client` during a read; an upload during a read; two managers at once; an author who moves to another branch during a held read.
+- **Races are not in the permanent tests.** Checked by hand with two connections on 30 December 2026, an author who moves to another branch during a held read included. The two-connection script must add: the caller deactivated, made a carer or contained during a read; `erase_client` during a read; an upload during a read; two managers at once; an author who moves to another branch during a held read.
 
 ## Hosted setup (the owner does this, after the pull request is merged)
 

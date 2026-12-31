@@ -301,7 +301,7 @@ Details in [audit-events.md](audit-events.md).
 
 ## Running a function as someone (SQL editor)
 
-There are no rota screens yet. Run `add_visit` and `cancel_visit` in the SQL editor as the scheduler's signed-in identity (their user id from Authentication > Users):
+Since Task 19b a manager can add a visit on the web ([web/docs/manager-screens.md](../../web/docs/manager-screens.md), which also has a block that cancels a visit added twice). Cancelling has no screen yet. To run `add_visit` or `cancel_visit` by hand, use the SQL editor as the scheduler's signed-in identity (their user id from Authentication > Users):
 
 ```sql
 begin;

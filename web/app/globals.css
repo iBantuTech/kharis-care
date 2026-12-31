@@ -1,26 +1,19 @@
 @import "tailwindcss";
 
+/* Light colours only for now, also on a laptop in dark mode (Task 19b).
+   Letters: the ones of the person's own computer. Nothing is downloaded. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  color-scheme: light;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: #ffffff;
+  color: #171717;
+  font-family: system-ui, "Segoe UI", Arial, sans-serif;
+}
+
+/* Where the keyboard is. The gap keeps it visible around a blue button. */
+:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
 }
