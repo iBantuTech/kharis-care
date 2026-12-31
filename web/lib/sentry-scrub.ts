@@ -16,9 +16,13 @@
 // settings (layer 2, server-side rules with the same patterns, IP
 // addresses never stored, user location removed).
 //
-// The text masks are a COPY of mobile/src/lib/sentry.ts (mobile and web
+// The text masks are a COPY of mobile/src/lib/sentry-scrub.ts (mobile and web
 // are separate packages with no shared code folder). A change to one must
 // be made in the other, and in Sentry's advanced scrubbing rules.
+// web/tests/sentry-scrub.test.ts compares the two.
+//
+// Names and free text cannot be recognised by a pattern. What keeps them out
+// is that the app never puts an answer or an argument in an error or a log.
 //
 // This file imports types only, so it is safe in the browser, in Node and
 // in the edge runtime.
@@ -48,6 +52,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MASKS: [RegExp, string | ((match: string, ...groups: string[]) => string)][] = [
   // URLs lose their query string and fragment (tokens often travel there).
   [/\b(?:https?|wss?):\/\/[^\s"'<>]+/gi, (url) => url.split(/[?#]/)[0]],
+  // A note's words, a task's label or a draft, if an error ever quotes the
+  // request. Only a quoted key, a door argument (p_body, p_note, p_label) or
+  // "key=", so that our own titles stay readable.
+  [
+    /(["'])(p_body|p_note|p_label|body|note|label|draft)\1(\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&}]+)/gi,
+    (_m, quote: string, name: string, sep: string) => `${quote}${name}${quote}${sep}[filtered]`,
+  ],
+  [/\b(p_body|p_note|p_label)(\s*[=:]\s*)[^\n]*/gi, (_m, name: string, sep: string) => `${name}${sep}[filtered]`],
+  [/\b(body|note|label|draft)=[^\s&]+/gi, (_m, name: string) => `${name}=[filtered]`],
   // Postgres error text can quote a whole row, note text included.
   [/Failing row contains[\s\S]*/g, '[row]'],
   [/Key \([^)]*\)=\([\s\S]*/g, '[key]'],
@@ -61,6 +74,18 @@ const MASKS: [RegExp, string | ((match: string, ...groups: string[]) => string)]
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]'],
   // National Insurance style: two letters, six digits, one letter A to D.
   [/\b[A-Za-z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-Da-d]\b/g, '[ni]'],
+  // A link for a maps app holds the client's position or address.
+  [/\b(?:geo|maps):[^"'<>]*/gi, '[map link]'],
+  [
+    /\b(latitude|longitude|lat|lng|accuracy_m|accuracy)(["']?\s*[=:]\s*["']?)-?\d[\d.]*/gi,
+    (_m, name: string, sep: string) => `${name}${sep}[filtered]`,
+  ],
+  // Four or more decimals: a position to about 10 metres or better.
+  [/-?\b\d{1,3}\.\d{4,}\b/g, '[position]'],
+  // A date on its own or at the start of a time: it could be a date of birth.
+  [/\b\d{4}-\d{2}-\d{2}(?=\b|T)/g, '[date]'],
+  // UK postcodes.
+  [/\b[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}\b/g, '[postcode]'],
   // Long base64 or hex runs look like keys. Uuids are our ids: keep them.
   [/[A-Za-z0-9+_-]{32,}={0,2}/g, (run) => (UUID.test(run) ? run : '[token]')],
 ];
@@ -81,15 +106,25 @@ function stripQuery(path: unknown): string | undefined {
   return typeof path === 'string' ? path.split(/[?#]/)[0] : undefined;
 }
 
-// A page address with no query part or fragment, then masked.
-function cleanAddress(value: unknown): string | undefined {
-  return maskText(stripQuery(value));
+const ID_IN_ADDRESS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+// No query part or fragment, and "[id]" for every id (/visit/[id]): which visit
+// somebody looked at does not belong in a report.
+function withoutIds(value: unknown): string | undefined {
+  return stripQuery(value)?.replace(ID_IN_ADDRESS, '[id]');
 }
 
+// A page address, masked too.
+export function cleanAddress(value: unknown): string | undefined {
+  return maskText(withoutIds(value));
+}
+
+// A script inside the page itself has the page's address as its file name. The
+// other masks stay off here, so that the names of script files stay readable.
 function cleanFrame(frame: StackFrame): StackFrame {
   return {
-    filename: stripQuery(frame.filename),
-    abs_path: stripQuery(frame.abs_path),
+    filename: withoutIds(frame.filename),
+    abs_path: withoutIds(frame.abs_path),
     function: frame.function,
     module: frame.module,
     lineno: frame.lineno,
@@ -133,7 +168,9 @@ export function cleanEvent(event: ErrorEvent): ErrorEvent {
   const tags: Record<string, string> = {};
   for (const [key, value] of Object.entries(event.tags ?? {})) {
     if (ALLOWED_TAGS.has(key) && value !== undefined && value !== null) {
-      tags[key] = maskText(String(value)) ?? '';
+      const text = String(value);
+      // The screen tag is a page address.
+      tags[key] = (key === 'screen' ? cleanAddress(text) : maskText(text)) ?? '';
     }
   }
 
@@ -161,7 +198,7 @@ export function cleanEvent(event: ErrorEvent): ErrorEvent {
     // Bundle ids for readable stacks later (source maps); no personal data.
     debug_meta: event.debug_meta,
     // The route or page the error happened on, masked.
-    transaction: maskText(event.transaction),
+    transaction: cleanAddress(event.transaction),
     message: maskText(event.message),
     exception: event.exception?.values
       ? {

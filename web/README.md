@@ -1,36 +1,34 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Kharis Care: the web app
 
-## Getting Started
+The manager screens: today's visits, one visit, adding a visit. Built with Next.js, React and Tailwind.
 
-First, run the development server:
+| Read this | For |
+|---|---|
+| [docs/manager-screens.md](docs/manager-screens.md) | What it does, **the rules for all web code**, the known limits, the checklist and the demo script |
+| [docs/sentry.md](docs/sentry.md) | Error reports |
+| [../backend/docs/manager-reads.md](../backend/docs/manager-reads.md) | The functions of the database that give the data, and what is logged |
+| [../mobile/docs/packages.md](../mobile/docs/packages.md) | Which package versions we hold, and why |
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+Fake data only. The repository is public: no keys, passwords or real names, anywhere.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Settings
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Copy `.env.example` to `.env.local` (gitignored) and fill in the three values from the dashboards. Only the **public** (publishable) Supabase key, never a secret or service key.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Commands
 
-## Learn More
+From `C:\dev\kharis-care\web`, one at a time:
 
-To learn more about Next.js, take a look at the following resources:
+| Command | What it does |
+|---|---|
+| `npm ci` | Installs exactly the packages of `package-lock.json` |
+| `npm run dev` | Development server, with the Sentry test page |
+| `npm run build` | The production build. Needed again after every change, of `.env.local` too |
+| `npm start` | Runs the production build. For tests by hand and the demo |
+| `npm test` | All tests, with Node's own test runner (Node 24) |
+| `npm run lint` | The lint rules |
+| `npx next typegen`, then `npx tsc --noEmit` | The type check. The first one is needed once in a fresh copy |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Both servers answer on `http://localhost:3000`, on this laptop only.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+GitHub runs the type check, lint, tests and build on every pull request: [../backend/docs/ci.md](../backend/docs/ci.md), section 9.

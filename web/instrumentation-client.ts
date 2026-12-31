@@ -7,12 +7,11 @@
 // Never block the user: if the DSN is missing or not an EU host, Sentry
 // stays off and the site runs normally. This file never logs.
 //
-// Not here yet: the user id and agency id. The web app has no sign-in
-// yet; identity helpers arrive with it.
+// Who is signed in (ids only) is set by lib/report.ts after the check.
 
 import * as Sentry from '@sentry/nextjs';
 
-import { cleanBreadcrumb, cleanEvent, EU_DSN, MAX_BREADCRUMBS, MAX_TEXT, maskText } from '@/lib/sentry-scrub';
+import { cleanAddress, cleanBreadcrumb, cleanEvent, EU_DSN, MAX_BREADCRUMBS, MAX_TEXT } from '@/lib/sentry-scrub';
 import { version } from '@/package.json';
 
 // Integrations we never want: tracing (performance) and browser sessions
@@ -55,10 +54,10 @@ if (dsn && EU_DSN.test(dsn)) {
   setScreen(window.location.pathname); // The first page; later ones below.
 }
 
-// The screen tag is the page's path, with no query part, masked.
+// The screen tag is the page's path: no query part, and never which visit
+// (/visit/[id]).
 function setScreen(url: string): void {
-  const path = url.split(/[?#]/)[0];
-  Sentry.setTag('screen', maskText(path) ?? 'unknown');
+  Sentry.setTag('screen', cleanAddress(url) ?? 'unknown');
 }
 
 // Next.js calls this at the start of every page change.

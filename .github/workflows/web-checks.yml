@@ -1,0 +1,67 @@
+# Kharis Care: check the web app on every pull request and every push to main.
+# Needs NO secrets and no address of a server: nothing here talks to Supabase
+# or Sentry.
+#
+# It runs on EVERY pull request, also one that changes only backend/ or
+# mobile/. A required check that does not run would block that pull request for
+# ever, and some web tests read files of backend/ and mobile/.
+
+name: Web checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The token GitHub gives this run may only read the repository.
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Each push to main gets its
+# own group, so every commit on main is checked and none is skipped.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('web-checks-pr-{0}', github.event.pull_request.number) || format('web-checks-main-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    # The owner makes this name a required check on GitHub: do not change it.
+    name: web checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Next.js sends its makers no numbers about this run.
+      NEXT_TELEMETRY_DISABLED: 1
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node, the same version as on the laptop
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.18.0
+          package-manager-cache: false
+
+      - name: Install the packages (exact versions from package-lock.json)
+        run: npm ci
+
+      # Next.js writes some of the types itself; without them the check fails.
+      - name: Write the types of the pages
+        run: npx next typegen
+
+      - name: Check the types
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Run the tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
