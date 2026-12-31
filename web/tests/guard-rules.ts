@@ -114,8 +114,9 @@ export function problemsIn(file: string, text: string): string[] {
     if (name === 'env' && ts.isBindingElement(node.parent)) report(node, 'process.env taken apart');
     if (name === 'cookies' && !ts.isPropertyAssignment(node.parent)) report(node, 'cookies');
     if (links.has(name) && !isTagOrImport(node)) report(node, `${name}: only as a tag`);
-    if (name === 'connection' && !nextConnection && file !== CALLS && file !== CONNECTION && file !== 'lib/sign-in.ts') {
-      report(node, `the connection: only in ${CALLS}`);
+    if (name === 'connection' && ![CALLS, CONNECTION, 'lib/sign-in.ts'].includes(file)) {
+      const isNext = nextConnection && isImportOrPlainCall(node);
+      if (!isNext) report(node, `the connection: only in ${CALLS}`);
     }
   }
 
@@ -300,6 +301,13 @@ function importsNextConnection(node: ts.Statement): boolean {
   return names.elements.some(
     (one) => one.name.text === 'connection' && !one.propertyName && !one.isTypeOnly,
   );
+}
+
+// The name in an import, or name(). Not a.name, a['name'] or { name }.
+function isImportOrPlainCall(node: ts.Node): boolean {
+  const { parent } = node;
+  if (!ts.isIdentifier(node)) return false;
+  return ts.isImportSpecifier(parent) || (ts.isCallExpression(parent) && parent.expression === node);
 }
 
 // <Link ...>, </Link> and the import itself.
